@@ -7,7 +7,9 @@
  *   DOWN hold         walk assist (while held)
  *   POWER click       cycle bottom field (trip / odo / motor temp / voltage)
  *   POWER long (1.2s) power off on release (saves odometer and settings)
- *   POWER+UP long     settings menu
+ *   POWER+UP long     settings menu (brightness, units, wheel, P/C parameters...)
+ *
+ * Boot: IONRISE logo with backlight fade-in. ~2 s watchdog runs after boot.
  */
 #include "board.h"
 #include "system.h"
@@ -28,7 +30,7 @@ static void power_off(void) {
     ui_message("BYE");
     g_set.assist = d.assist;
     settings_save();
-    while (buttons_held(BTN_POWER)) buttons_scan();  /* off happens on release */
+    while (buttons_held(BTN_POWER)) { buttons_scan(); wdt_kick(); }  /* off happens on release */
     board_power_off();
 }
 
@@ -84,8 +86,11 @@ int main(void) {
     d.odo_m = g_set.odo_m;
 
     lcd_init();
+    ui_boot_logo();
+    for (int b = 0; b <= g_set.brightness; b += 2) { board_backlight((uint8_t)b); delay_ms(12); }  /* fade in */
     vbat_init();
     kt_init();
+    delay_ms(900);
 
     /* wait for power button release so the first press isn't an event */
     for (int i = 0; i < 5; i++) { buttons_scan(); delay_ms(10); }   /* settle debounce */
@@ -95,6 +100,8 @@ int main(void) {
     /* drop events from the power-on press (else its long-press would switch off) */
     for (int b = 0; b < BTN_COUNT; b++) (void)buttons_event(b);
     ui_main_full_redraw();
+    board_backlight(g_set.brightness);
+    wdt_init();
 
     int in_menu = 0;
     last_activity = millis();
@@ -103,6 +110,7 @@ int main(void) {
 
     for (;;) {
         uint32_t now = millis();
+        wdt_kick();
 
         if (now - t_btn >= 10) { t_btn = now; buttons_scan(); }
 

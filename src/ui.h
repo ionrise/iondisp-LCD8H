@@ -17,4 +17,5 @@ void ui_main_next_field(void);
 void ui_menu_enter(void);
 int  ui_menu_handle(void);   /* returns 0 when menu exited */
 void ui_message(const char *msg);
+void ui_boot_logo(void);
 #endif

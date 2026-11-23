@@ -92,14 +92,25 @@ make flash
 
 ## Features
 
-- KT protocol at 9600 8N1: 13-byte display→controller frames every 100 ms, and parsing of 12-byte
-  controller frames (speed from wheel period, power, error code, motor temperature)
-- Assist 0–5, walk assist (hold DOWN), light toggle (hold UP)
-- Speed, battery % and voltage (own ADC, calibratable), power, trip, odometer, motor temperature
-- E30 shown when the controller link is lost
-- P1–P5 / C-parameters, wheel size, max speed, cell count and voltage calibration in a settings menu
-  (hold POWER+UP), saved to flash (last 2 KB)
-- Odometer saved at power-off and periodically while stopped
+- **IONRISE boot logo** (from ionrise.one, 400×194 1-bit RLE, 2 KB) with backlight fade-in
+- **72 MHz** from the internal oscillator through the PLL (vendor `SetSysClockTo72_HSI` sequence)
+- Landscape 480×320 riding screen:
+  - battery icon with % and voltage
+  - large 7-segment speed with tenths, km/h or mph
+  - power in watts
+  - assist level with bars, light indicator, error code
+  - bottom line: trip, odometer, motor temperature or voltage (short POWER press cycles)
+- KT protocol at 9600 8N1: 13-byte display→controller frames every 100 ms; parses 12-byte controller frames
+- Assist 0–5, walk assist (hold DOWN), light (hold UP), power off (hold POWER, off on release), 5-minute idle auto-off
+- **Backlight brightness** with 18 kHz PWM on PA8 (TIM1_CH1), set in the menu
+- Settings menu (hold POWER+UP): brightness, units, wheel, max speed, cells, voltage calibration, P1–P5, C-parameters
+- **Flash wear-levelling:** settings page rewritten only when a setting changes; odometer in a 128-entry
+  append-only journal (one page erase per 128 saves)
+- **Independent watchdog** (~2 s; frozen while a debugger halts the core). A crash reboots the display,
+  which re-latches its own power.
+- SWD stays available at all times (JTAG off, SWD on), so no boot delay is needed
+
+The logo is generated with `python tools/mklogo.py assets/ionrise-logo-white.png 400 > src/logo_data.h`.
 
 ## Things to check on real hardware (marked VERIFY in code)
 

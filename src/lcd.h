@@ -10,6 +10,8 @@
 #define C_YELLOW RGB565(255, 210, 0)
 #define C_CYAN   RGB565(0, 200, 255)
 #define C_GREY   RGB565(110, 110, 110)
+#define C_DIM    RGB565(28, 28, 28)
+#define C_ORANGE RGB565(255, 140, 0)
 
 extern uint32_t g_lcd_id;   /* read this with the debugger to identify the panel */
 
@@ -18,4 +20,6 @@ void lcd_fill_rect(int x, int y, int w, int h, uint16_t color);
 void lcd_clear(uint16_t color);
 /* draws ASCII text with a 5x7 font scaled by 'scale'; returns end x */
 int  lcd_text(int x, int y, const char *s, int scale, uint16_t fg, uint16_t bg);
+/* 1-bit run-length image (runs alternate bg/fg, starting with bg; 255 = continue) */
+void lcd_rle_mono(int x, int y, int w, int h, const uint8_t *rle, unsigned len, uint16_t fg, uint16_t bg);
 #endif

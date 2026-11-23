@@ -1,5 +1,53 @@
 #include "board.h"
 
+/* 72 MHz from the internal oscillator, as in MindMotion's SetSysClockTo72_HSI():
+ * PLL factor 6, AHB = APB2 = 72 MHz, APB1 = 36 MHz, flash 2 wait states + prefetch. */
+static void clock_init(void) {
+    RCC->CR |= 1u;                              /* HSION */
+    while (!(RCC->CR & 2u)) {}                  /* HSIRDY */
+    RCC->CFGR = 4u << 8;                        /* PPRE1 = /2 */
+    RCC->CFGR &= ~(1u << 16);                   /* PLLSRC = HSI */
+    RCC->CR &= ~(1u << 24);                     /* PLL off */
+    RCC->CR = (RCC->CR & ~(0x1Fu << 26)) | ((6u - 1u) << 26);
+    FLASH->ACR = 0x10u | 0x02u;                 /* PRFTBE, LATENCY = 2 */
+    RCC->CR |= 1u << 24;                        /* PLL on */
+    while (!(RCC->CR & (1u << 25))) {}          /* PLLRDY */
+    RCC->CFGR = (RCC->CFGR & ~3u) | 2u;         /* SW = PLL */
+    while (((RCC->CFGR >> 2) & 3u) != 2u) {}
+}
+
+static void backlight_pwm_init(void) {
+    RCC->APB2ENR |= RCC_APB2_TIM1;
+    TIM1->PSC = 3;                 /* 72 MHz / 4 = 18 MHz */
+    TIM1->ARR = 999;               /* 18 kHz PWM, 0..1000 steps */
+    TIM1->CCR1 = 0;
+    TIM1->CCMR1 = (6u << 4) | (1u << 3);   /* OC1: PWM mode 1, preload */
+    TIM1->CCER = 1u;               /* CC1E */
+    TIM1->BDTR = 1u << 15;         /* MOE (advanced timer main output enable) */
+    TIM1->EGR = 1u;
+    TIM1->CR1 = (1u << 7) | 1u;    /* ARPE, CEN */
+    pin_mode(PIN_BACKLIGHT, GPIO_AF_PP);
+}
+
+void board_backlight(uint8_t pct) {
+    if (pct > 100) pct = 100;
+    TIM1->CCR1 = (uint32_t)pct * 10u;
+    if (pct) pin_set(PIN_BL_EN); else pin_clr(PIN_BL_EN);
+}
+
+void wdt_init(void) {
+    RCC->APB1ENR |= 1u << 28;      /* PWR clock: DBG_CR lives in the PWR block on MM32 */
+    DBG_CR |= DBG_IWDG_STOP;       /* freeze the watchdog while a debugger halts the core */
+    RCC->CSR |= 1u;                /* LSION: the watchdog's clock */
+    for (uint32_t t = 0; !(RCC->CSR & 2u) && t < 1000000u; t++) {}   /* LSIRDY */
+    IWDG->KR = 0x5555;
+    IWDG->PR = 4;                  /* LSI ~40 kHz / 64 */
+    IWDG->RLR = 1250;              /* ~2 s */
+    for (uint32_t t = 0; (IWDG->SR & 3u) && t < 1000000u; t++) {}    /* wait PVU/RVU */
+    IWDG->KR = 0xAAAA;
+    IWDG->KR = 0xCCCC;
+}
+
 void board_init(void) {
     RCC->APB2ENR |= RCC_APB2_AFIO | RCC_APB2_GPIOA | RCC_APB2_GPIOB |
                     RCC_APB2_GPIOC | RCC_APB2_GPIOD;
@@ -11,13 +59,10 @@ void board_init(void) {
         pin_mode(hold[i], GPIO_OUT_PP);
     }
 
-    /* Debug-safe start: give a debugger ~2 s to attach before any other pin is
-     * touched (there is no NRST wire on this board). SysTick isn't running yet,
-     * so busy-wait. */
-    for (volatile uint32_t n = F_CPU / 4u; n; n--) {}
+    clock_init();
 
     /* JTAG off, SWD kept (tested on this MM32: SWD survives) - frees PB3/PB4
-     * which carry LCD data bits D3/D4. */
+     * which carry LCD data bits D3/D4. SWD stays usable at all times. */
     AFIO->MAPR = (AFIO->MAPR & ~(7u << 24)) | (2u << 24);
 
     /* Buttons: pull towards the idle level (ODR=1 pull-up, ODR=0 pull-down). */
@@ -25,17 +70,15 @@ void board_init(void) {
     pin_write(PIN_BTN_UP,    !BTN_UP_ACTIVE);    pin_mode(PIN_BTN_UP,    GPIO_IN_PULL);
     pin_write(PIN_BTN_DOWN,  !BTN_DOWN_ACTIVE);  pin_mode(PIN_BTN_DOWN,  GPIO_IN_PULL);
 
-    pin_clr(PIN_BACKLIGHT);
-    pin_mode(PIN_BACKLIGHT, GPIO_OUT_PP);
     pin_clr(PIN_BL_EN);
     pin_mode(PIN_BL_EN, GPIO_OUT_PP);
+    backlight_pwm_init();          /* starts dark (0 %) */
 }
 
 void board_power_off(void) {
-    pin_clr(PIN_BACKLIGHT);
-    pin_clr(PIN_BL_EN);
+    board_backlight(0);
     pin_write(PIN_PWR_HOLD, !PWR_HOLD_ACTIVE);
     pin_write(PIN_PWR_HOLD3, !PWR_HOLD_ACTIVE);
-    /* Power drops once the button is released. */
-    for (;;) {}
+    /* Power drops now; keep the watchdog quiet in case something else powers the board. */
+    for (;;) wdt_kick();
 }

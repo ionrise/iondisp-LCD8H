@@ -111,9 +111,22 @@ void lcd_init(void) {
     if (g_lcd_id == 0 || g_lcd_id == 0xFFFFFF) g_lcd_id = 0x04000000u | read_id(0x04, 3);
 
     lcd_init_sequence();
-    lcd_clear(C_BLACK);
-    pin_set(PIN_BL_EN);
-    pin_set(PIN_BACKLIGHT);
+    lcd_clear(C_BLACK);            /* backlight is switched on by the caller (fade-in) */
+}
+
+void lcd_rle_mono(int x, int y, int w, int h, const uint8_t *rle, unsigned len, uint16_t fg, uint16_t bg) {
+    pin_clr(PIN_LCD_CS);
+    set_window(x, y, x + w - 1, y + h - 1);
+    int on = 0;
+    uint32_t run = 0;
+    for (unsigned i = 0; i < len; i++) {
+        run += rle[i];
+        if (rle[i] == 255) continue;           /* 255 = keep accumulating */
+        uint16_t c = on ? fg : bg;
+        while (run--) wr_pixel(c);
+        run = 0; on = !on;
+    }
+    pin_set(PIN_LCD_CS);
 }
 
 void lcd_fill_rect(int x, int y, int w, int h, uint16_t color) {

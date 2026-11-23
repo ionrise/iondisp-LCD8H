@@ -16,7 +16,7 @@
 #warning "board.h: LCD/backlight pins verified, buttons/UART/VBAT/power-hold still guesses"
 #endif
 
-#define F_CPU  8000000UL   /* reset clock (HSI-derived); PLL not enabled yet */
+#define F_CPU  72000000UL  /* HSI x PLL, set up in board_init (vendor SetSysClockTo72_HSI) */
 
 typedef struct { GPIO_TypeDef *port; uint8_t pin; } pin_t;
 
@@ -83,5 +83,8 @@ static inline int  pin_read(pin_t p)  { return (p.port->IDR >> p.pin) & 1u; }
 
 void board_init(void);
 void board_power_off(void);
+void board_backlight(uint8_t pct);   /* 0..100 %, PWM on PA8 (TIM1_CH1) */
+void wdt_init(void);                 /* ~2 s independent watchdog */
+static inline void wdt_kick(void) { IWDG->KR = 0xAAAA; }
 
 #endif

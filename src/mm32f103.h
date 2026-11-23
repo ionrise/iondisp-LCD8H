@@ -47,6 +47,7 @@ typedef struct {
 #define RCC_APB2_GPIOC  (1u << 4)
 #define RCC_APB2_GPIOD  (1u << 5)
 #define RCC_APB2_ADC1   (1u << 9)
+#define RCC_APB2_TIM1   (1u << 11)
 #define RCC_APB2_UART1  (1u << 14)
 #define RCC_APB1_UART2  (1u << 17)
 
@@ -104,6 +105,17 @@ typedef struct {
 #define FLASH_CR_PER   (1u << 1)
 #define FLASH_CR_STRT  (1u << 6)
 #define FLASH_CR_LOCK  (1u << 7)
+
+/* ---------------- TIM1 (STM32-compatible layout, per vendor SVD) ---------------- */
+typedef struct {
+    __IO uint32_t CR1, CR2, SMCR, DIER, SR, EGR, CCMR1, CCMR2, CCER, CNT, PSC, ARR, RCR,
+                  CCR1, CCR2, CCR3, CCR4, BDTR, DCR, DMAR;
+} TIM_TypeDef;
+#define TIM1 ((TIM_TypeDef *)0x40012C00UL)
+
+/* ---------------- Debug freeze (MM32 location, per vendor SVD) ---------------- */
+#define DBG_CR        (*(__IO uint32_t *)0x40007084UL)
+#define DBG_IWDG_STOP (1u << 8)
 
 /* ---------------- IWDG ---------------- */
 typedef struct { __IO uint32_t KR, PR, RLR, SR; } IWDG_TypeDef;
