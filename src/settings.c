@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 #define SET_ADDR  0x0801F800UL
-#define SET_MAGIC 0x4C434438UL  /* "LCD8" */
+#define SET_MAGIC 0x4C434439UL  /* bump when defaults/layout change */
 
 settings_t g_set;
 
@@ -13,7 +13,7 @@ static const settings_t defaults = {
     .magic = SET_MAGIC, .wheel_circ_mm = 2075, .max_speed = 25, .wheel_code = 0x18,
     .p1 = 46, .p2 = 1, .p3 = 1, .p4 = 0, .p5 = 12,
     .c1 = 2, .c2 = 0, .c4 = 0, .c5 = 10, .c12 = 4, .c13 = 0, .c14 = 1,
-    .cells = 13, .assist = 1, .vbat_cal = 66000, .odo_m = 0,
+    .cells = 13, .assist = 1, .vbat_cal = 103550,  /* 50.6 V -> 2001 counts on PA5 */ .odo_m = 0,
 };
 
 static uint32_t calc_crc(const settings_t *s) {

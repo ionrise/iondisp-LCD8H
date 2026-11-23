@@ -74,7 +74,7 @@ typedef struct {
 #define UART_GCR_TXEN     (1u << 4)
 #define UART_CCR_CHAR8    (3u << 4)
 
-/* ---------------- ADC (MindMotion layout - VERIFY) ---------------- */
+/* ---------------- ADC (MindMotion layout, checked against vendor SVD; channels 0-7 = PA0-PA7 only) ---------------- */
 typedef struct {
     __IO uint32_t ADDATA;  /* 0x00 */
     __IO uint32_t ADCFG;   /* 0x04 */
@@ -86,7 +86,8 @@ typedef struct {
 } ADC_TypeDef;
 #define ADC1 ((ADC_TypeDef *)0x40012400UL)
 #define ADC_CFG_EN        (1u << 0)
-#define ADC_CFG_PRE_DIV8  (3u << 4)   /* VERIFY prescaler encoding */
+#define ADC_CFG_PRE_MAX   (7u << 4)   /* ADCPRE bits 4-6 (from vendor SVD) */
+#define ADC_CFG_SAM_MAX   (7u << 10)  /* SAMCTL bits 10-12: longest sample time */
 #define ADC_CR_START      (1u << 8)
 #define ADC_STA_IF        (1u << 0)
 

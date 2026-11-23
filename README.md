@@ -5,8 +5,8 @@ Custom firmware for the Kunteng **KT-LCD8H** colour display, board revision
 
 > **Status (2026-11-23): runs on real hardware.** The riding screen shows on the ST7796 TFT
 > (landscape 480×320), with backlight, power latch with long-press POWER off and 5-minute auto-off,
-> and UP/DOWN/POWER buttons. Not yet verified: the KT controller link with a real controller (TX on PA9 is active)
-> and battery-voltage sensing.
+> UP/DOWN/POWER buttons and battery voltage on PA5 (calibrated at 50.6 V). Not yet verified: the KT controller
+> link with a real controller (TX on PA9 is active).
 
 ## Prior art (checked Nov 2026)
 
@@ -138,8 +138,8 @@ bus isn't on PB0–PB7. No KT frames were received yet, so the pins are still to
 | Backlight | **PA8** (on/PWM) + **PA7** (driver enable, external pull-down), both active high | confirmed visually |
 | Keypad lines | PC0, PC1, PC2, PC6, PC7 (external pull-ups) | pull test; which button is which is still unknown, shown live on screen as `KEYS ...` |
 | Controller TX | PA9 (likely), drives a transistor base | sits at ~0.6 V |
-| SPI-like group | PA4/PA5/PA7 low, PA6 high | unknown peripheral |
-| Battery sense | not found yet | ADC readings unstable |
+| Battery sense | **PA5** / ADC ch5, divider ≈31.4:1 (2001 counts at 50.6 V, `vbat_cal` = 103550) | settled ADC read; only PA0–PA7 have ADC on this chip (vendor SVD) |
+| Power latch | **PA4** (active high) | board stays on only while PA4 is high |
 
 JTAG must be disabled (`AFIO_MAPR` SWJ_CFG = 0b010) to use PB3/PB4. SWD keeps working with that setting on this chip.
 The probing scripts are in `tools/` (`pinscan.tcl`, `rdscan.tcl`, `wrscan.tcl`, `idfull.tcl`, `rstscan.tcl`).

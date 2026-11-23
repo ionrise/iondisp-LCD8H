@@ -5,8 +5,8 @@ void board_init(void) {
                     RCC_APB2_GPIOC | RCC_APB2_GPIOD;
 
     /* Latch power FIRST so the board stays on after the button is released. */
-    pin_t hold[] = { PIN_PWR_HOLD, PIN_PWR_HOLD2, PIN_PWR_HOLD3 };
-    for (unsigned i = 0; i < 3; i++) {
+    pin_t hold[] = { PIN_PWR_HOLD, PIN_PWR_HOLD3 };
+    for (unsigned i = 0; i < 2; i++) {
         pin_write(hold[i], PWR_HOLD_ACTIVE);
         pin_mode(hold[i], GPIO_OUT_PP);
     }
@@ -35,7 +35,6 @@ void board_power_off(void) {
     pin_clr(PIN_BACKLIGHT);
     pin_clr(PIN_BL_EN);
     pin_write(PIN_PWR_HOLD, !PWR_HOLD_ACTIVE);
-    pin_write(PIN_PWR_HOLD2, !PWR_HOLD_ACTIVE);
     pin_write(PIN_PWR_HOLD3, !PWR_HOLD_ACTIVE);
     /* Power drops once the button is released. */
     for (;;) {}

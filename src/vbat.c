@@ -7,7 +7,7 @@ static uint32_t filt;   /* ADC counts << 4 */
 void vbat_init(void) {
     RCC->APB2ENR |= RCC_APB2_ADC1;
     pin_mode(PIN_VBAT, GPIO_IN_ANALOG);
-    ADC1->ADCFG = ADC_CFG_PRE_DIV8 | ADC_CFG_EN;
+    ADC1->ADCFG = ADC_CFG_SAM_MAX | ADC_CFG_PRE_MAX | ADC_CFG_EN;  /* divider is high-impedance */
     ADC1->ADCHS = 1u << VBAT_ADC_CH;
 }
 

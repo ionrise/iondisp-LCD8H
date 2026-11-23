@@ -21,12 +21,9 @@
 typedef struct { GPIO_TypeDef *port; uint8_t pin; } pin_t;
 
 /* ---- Power ---- */
-/* Power latch: the board does NOT stay on by itself. PA4/PA5 have external
- * pull-downs like PA7 (confirmed backlight enable), i.e. they drive transistor
- * bases - best guess: one is the power latch, the other the controller
- * power-lock. Both are driven high while on. PC13 kept from the first guess. */
+/* Power latch: CONFIRMED PA4 (board stays on only while PA4 is high).
+ * PC13 kept from the first guess (harmless). */
 #define PIN_PWR_HOLD     ((pin_t){GPIOA, 4})
-#define PIN_PWR_HOLD2    ((pin_t){GPIOA, 5})
 #define PIN_PWR_HOLD3    ((pin_t){GPIOC, 13})
 #define PWR_HOLD_ACTIVE  1
 #define AUTO_OFF_MS      (5UL * 60UL * 1000UL)   /* release latch after 5 min idle */
@@ -52,9 +49,10 @@ typedef struct { GPIO_TypeDef *port; uint8_t pin; } pin_t;
 #define PIN_KT_TX        ((pin_t){GPIOA, 9})   /* probed: drives a transistor base (~0.6 V) */
 #define PIN_KT_RX        ((pin_t){GPIOA, 10})
 
-/* ---- Battery voltage sense (divider from battery +) ---- */
-#define PIN_VBAT         ((pin_t){GPIOA, 0})
-#define VBAT_ADC_CH      0
+/* ---- Battery voltage sense: CONFIRMED PA5 / ADC ch5, divider ~31.4:1
+ * (2001 counts at 50.6 V). Only PA0-PA7 have ADC channels on this chip. ---- */
+#define PIN_VBAT         ((pin_t){GPIOA, 5})
+#define VBAT_ADC_CH      5
 
 /* ---- TFT: ST7796 (ID 0x7796), 320x480, 16-bit 8080 bus - FOUND BY SWD PROBING ---- */
 #define LCD_BUS_WIDTH    16
