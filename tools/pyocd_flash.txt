@@ -1,0 +1,5 @@
+halt
+erase
+load build/lcd8h.bin 0x08000000
+compare 0x08000000 build/lcd8h.bin
+reset

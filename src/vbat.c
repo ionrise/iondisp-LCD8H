@@ -1,0 +1,33 @@
+#include "vbat.h"
+#include "board.h"
+#include "settings.h"
+
+static uint32_t filt;   /* ADC counts << 4 */
+
+void vbat_init(void) {
+    RCC->APB2ENR |= RCC_APB2_ADC1;
+    pin_mode(PIN_VBAT, GPIO_IN_ANALOG);
+    ADC1->ADCFG = ADC_CFG_PRE_DIV8 | ADC_CFG_EN;
+    ADC1->ADCHS = 1u << VBAT_ADC_CH;
+}
+
+static uint16_t adc_read(void) {
+    ADC1->ADSTA = ADC_STA_IF;
+    ADC1->ADCR |= ADC_CR_START;
+    for (uint32_t t = 100000; !(ADC1->ADSTA & ADC_STA_IF) && t; t--) {}
+    return (uint16_t)(ADC1->ADDATA & 0x0FFF);
+}
+
+uint32_t vbat_mv(void) {
+    uint32_t raw = adc_read();
+    filt = filt ? filt - (filt >> 3) + (raw << 1) : raw << 4;  /* IIR, alpha = 1/8 */
+    return ((filt >> 4) * g_set.vbat_cal) / 4095u;
+}
+
+uint8_t vbat_percent(uint32_t mv, uint8_t cells) {
+    if (!cells) return 0;
+    uint32_t cell = mv / cells;              /* linear 3.30 V .. 4.10 V per cell */
+    if (cell <= 3300) return 0;
+    if (cell >= 4100) return 100;
+    return (uint8_t)((cell - 3300) / 8);
+}

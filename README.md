@@ -1,0 +1,145 @@
+# iondisp: open firmware for the Kunteng KT-LCD8H (MM32F103RBT6 board)
+
+Custom firmware for the Kunteng **KT-LCD8H** colour display, board revision
+`KT-LCD8H ... 2021-4-9` with a **MindMotion MM32F103RBT6** MCU.
+
+> **Status (2026-11-23): runs on real hardware.** The riding screen shows on the ST7796 TFT
+> (landscape 480×320), with backlight, power latch with long-press POWER off and 5-minute auto-off,
+> and UP/DOWN/POWER buttons. Not yet verified: the KT controller link with a real controller (TX on PA9 is active)
+> and battery-voltage sensing.
+
+## Prior art (checked Nov 2026)
+
+There is **no existing open firmware for the LCD8H**:
+
+- [OpenSource-EBike-firmware Color_LCD wiki: KT-LCD8H](https://github.com/OpenSource-EBike-firmware/Color_LCD/wiki/Kunteng-KT-LCD8H):
+  photos of an *older* revision (STM32F103RCT6, 256 KB). The project chose the
+  Bafang 850C/860C instead and never ported the LCD8H. The repo is archived.
+- [consp/lcd8-re](https://github.com/consp/lcd8-re): an LVGL GUI for a *custom* display PCB (AT32/STM32H7)
+  with VESC. Not Kunteng hardware.
+- [romelec/KT_LCD8_override](https://github.com/romelec/KT_LCD8_override): an Arduino MITM between an LCD8 and a KT controller.
+  It doesn't replace the firmware but has protocol notes.
+- The KT protocol is documented by the KT-LCD3 OSF / stancecoke BMSBattery_S_controllers / EBiCS
+  `display_kunteng.c` code.
+
+## Board analysis (from photo)
+
+| Part | Marking | Function |
+|---|---|---|
+| MCU | MindMotion **MM32F103RBT6** (LQFP64) | Cortex-M3, 128 KB flash, 20 KB RAM. STM32F103-like, but **UART/ADC registers differ** |
+| Buck regulator | XLSEMI **XL7015E1** (TO-252-5) | battery (up to 80 V) → ~5 V; with 68 µH inductor ("680") and SS510-type Schottky |
+| LDO | **CJT1117B-3.3** (SOT-223) | 5 V → 3.3 V for MCU + TFT |
+| Electrolytic | 10 µF 63 V | buck input filter |
+| 2nd inductor + "LEDK1-6" | | TFT backlight (6 LEDs) driver; the MCU switches/PWMs it |
+| SOT-23 "C1815" | NPN transistors | level shifting / power-on / power-lock switching |
+| TO-92 on long legs at "3(b)" | — | **looks like a repair bodge** replacing an SOT-23 transistor, probably in the power-switch path. Check it if power-on is flaky |
+| FPC connector (~40-pin) | | TFT panel with 8080 parallel bus (no FSMC on this MCU, so it's GPIO bit-banged) |
+| Top wires red/black/yellow/green/blue | | 5-wire controller cable: V+, GND, TX, RX, power-lock (blue) |
+| Bottom-left wires | | external button pad (power / up / down) |
+| Marked "+5V" / "DM" pads | | likely USB charge output (D−) |
+
+## Before flashing: back up the stock firmware
+
+SWD is on PA13 (SWDIO, LQFP pin 46) and PA14 (SWCLK, pin 49), with NRST on pin 7.
+Look for the J1 test pads. Use a 3.3 V adapter and power the board from a bench supply.
+
+**ST-Link Utility and CubeProgrammer refuse non-ST chips.** Use pyOCD with the MindMotion pack:
+
+```powershell
+pip install pyocd
+pyocd pack install mm32f103rbt
+pyocd cmd -t mm32f103rbt -c "savemem 0x08000000 131072 stock_lcd8h.bin"
+```
+
+If the target name differs, list the available ones with `pyocd pack find mm32f103`.
+
+Or use OpenOCD with `tools/openocd-mm32f103-stlink.cfg`:
+`openocd -f tools/openocd-mm32f103-stlink.cfg -c "init; reset halt; dump_image stock_lcd8h.bin 0x08000000 0x20000; exit"`
+
+If the read fails, or the dump is all `00`/`FF`, **readout protection is on**.
+Removing it mass-erases the chip and **destroys the stock firmware for good**.
+Decide whether you accept that before going further.
+
+## Finding the pin map
+
+You have two ways to get it:
+
+1. **From the stock dump (best).** Load it in Ghidra (ARM Cortex, little-endian, base 0x08000000)
+   with the MM32F103 SVD. Find writes to the GPIOx_CRL/CRH/BSRR/ODR registers and to UART1 (0x40013800)
+   or UART2 (0x40004400). The TFT init sequence shows up as a long run of command/data writes.
+   It also gives you the panel's real init sequence.
+2. **With a multimeter (continuity).** Buzz each FPC pin to MCU pins. The panel datasheet,
+   found from the marking on the back of the TFT, names the pins: D0–D7/D15, CS, RS/DC, WR, RD, RESET, LEDK/LEDA.
+   Then buzz the button pad wires, the controller TX/RX, and the battery divider (into an ADC pin, PA0–PA7/PC0–PC5).
+   For the power-hold pin, follow the base of the C1815 that drives the XL7015 EN / power switch.
+
+Then fill in `src/board.h` and build with `EXTRA_CFLAGS=-DBOARD_PINS_VERIFIED`.
+
+**Bring-up tip:** with the debugger attached, read `g_lcd_id` after `lcd_init()`.
+`0x009341` means ILI9341, `0x009488` means ILI9488, and `0x04xxxxxx` is the MIPI ID (ST7789 = `0x0485..52`).
+
+## Build
+
+You need the [Arm GNU Toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads) (`arm-none-eabi-gcc`) and `make`:
+
+```powershell
+make EXTRA_CFLAGS=-DBOARD_PINS_VERIFIED
+```
+
+```powershell
+make flash
+```
+
+## Features
+
+- KT protocol at 9600 8N1: 13-byte display→controller frames every 100 ms, and parsing of 12-byte
+  controller frames (speed from wheel period, power, error code, motor temperature)
+- Assist 0–5, walk assist (hold DOWN), light toggle (hold UP)
+- Speed, battery % and voltage (own ADC, calibratable), power, trip, odometer, motor temperature
+- E30 shown when the controller link is lost
+- P1–P5 / C-parameters, wheel size, max speed, cell count and voltage calibration in a settings menu
+  (hold POWER+UP), saved to flash (last 2 KB)
+- Odometer saved at power-off and periodically while stopped
+
+## Things to check on real hardware (marked VERIFY in code)
+
+- MM32 UART and ADC register bits in `src/mm32f103.h`. They are written from the MindMotion layout; check against the RM.
+- The reset clock is assumed to be 8 MHz. If the baud rate is off, measure TX with a scope or logic analyser and adjust `F_CPU`.
+- `KT_TX_CRC_XOR` (default 2): it must match what your controller expects.
+  If you run EBiCS, compare it with `display_kunteng.c`.
+- Meaning of controller byte B7 (flags) and the B9 temperature offset.
+- The minimal LCD init only uses MIPI DCS commands. Swap in the vendor sequence for correct gamma and colours.
+
+## Flashing notes (learned on real hardware, 2026-11-23)
+
+- **Use pyOCD with MindMotion's pack (`mm32f103rbt`).** OpenOCD's `stm32f1x` driver rejects the chip,
+  because its DBGMCU ID register reads 0. Raw register-level programming through an ST-Link didn't work either.
+- **The stock firmware had MindMotion code protection on.** The word `0x7F80` at `0x1FFE0000` scrambles
+  flash reads while a debugger is attached, and the stock firmware disables SWD shortly after boot.
+  Clearing it (option-erase of the page at `0x1FFE0000`) only took effect **after a power-cycle**.
+  Only after that did programming verify.
+- **Don't write `AFIO->MAPR` SWJ_CFG = 0b010 on this chip.** On STM32 that means "JTAG off, SWD on",
+  but on the MM32 it locked out SWD. `board_init()` now waits about 3 s before touching any pins,
+  so a debugger can always attach after power-up. There's no NRST wire on this board.
+- Flash with `make flash`, then `python -m pyocd cmd -t mm32f103rbt -c "compare 0x08000000 build/lcd8h.bin"` to verify.
+
+First run, with placeholder pins: the firmware boots, SysTick runs at exactly 1 ms (so F_CPU = 8 MHz is right),
+settings load, UART1 is configured, and SWD stays alive. `g_lcd_id` reads `0xD3D3D3`, meaning the LCD data
+bus isn't on PB0–PB7. No KT frames were received yet, so the pins are still to be traced.
+
+## Pin map found by SWD probing (2026-11-23)
+
+| Function | Pin | How it was found |
+|---|---|---|
+| TFT controller | **ST7796** (ID4 `0x7796`), 320×480 | read via `0xD3` over the probed bus |
+| TFT data D0–D15 | **PB0–PB15** (16-bit 8080) | panel drives all PB lines when CS+RD are low |
+| TFT RD / WR / DC / CS | **PC8 / PC9 / PC10 / PC11** | only combination that returns a valid ID; sleep-out changes status 0x08→0x98 |
+| TFT reset | none on the MCU (RC reset) | no candidate pin resets the panel |
+| Backlight | **PA8** (on/PWM) + **PA7** (driver enable, external pull-down), both active high | confirmed visually |
+| Keypad lines | PC0, PC1, PC2, PC6, PC7 (external pull-ups) | pull test; which button is which is still unknown, shown live on screen as `KEYS ...` |
+| Controller TX | PA9 (likely), drives a transistor base | sits at ~0.6 V |
+| SPI-like group | PA4/PA5/PA7 low, PA6 high | unknown peripheral |
+| Battery sense | not found yet | ADC readings unstable |
+
+JTAG must be disabled (`AFIO_MAPR` SWJ_CFG = 0b010) to use PB3/PB4. SWD keeps working with that setting on this chip.
+The probing scripts are in `tools/` (`pinscan.tcl`, `rdscan.tcl`, `wrscan.tcl`, `idfull.tcl`, `rstscan.tcl`).
