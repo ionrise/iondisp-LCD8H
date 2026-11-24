@@ -16,23 +16,27 @@ static void clock_init(void) {
     while (((RCC->CFGR >> 2) & 3u) != 2u) {}
 }
 
+/* Backlight: PA8 switches the driver's supply (slow, RC delayed, on/off only); PA7 is the
+ * driver's enable and takes the brightness PWM: TIM3_CH2, 72 MHz / 72 / 1000 = 1 kHz
+ * (tested on the display: dims smoothly, no flicker; 18 kHz on PA8 did nothing). */
 static void backlight_pwm_init(void) {
-    RCC->APB2ENR |= RCC_APB2_TIM1;
-    TIM1->PSC = 3;                 /* 72 MHz / 4 = 18 MHz */
-    TIM1->ARR = 999;               /* 18 kHz PWM, 0..1000 steps */
-    TIM1->CCR1 = 0;
-    TIM1->CCMR1 = (6u << 4) | (1u << 3);   /* OC1: PWM mode 1, preload */
-    TIM1->CCER = 1u;               /* CC1E */
-    TIM1->BDTR = 1u << 15;         /* MOE (advanced timer main output enable) */
-    TIM1->EGR = 1u;
-    TIM1->CR1 = (1u << 7) | 1u;    /* ARPE, CEN */
-    pin_mode(PIN_BACKLIGHT, GPIO_AF_PP);
+    RCC->APB1ENR |= RCC_APB1_TIM3;
+    TIM3->PSC = 71;                /* timer clock 72 MHz (APB1 x2) -> 1 MHz */
+    TIM3->ARR = 999;               /* 1 kHz, 0..1000 steps */
+    TIM3->CCR2 = 0;
+    TIM3->CCMR1 = (6u << 12) | (1u << 11);   /* OC2: PWM mode 1, preload */
+    TIM3->CCER = 1u << 4;          /* CC2E */
+    TIM3->EGR = 1u;
+    TIM3->CR1 = (1u << 7) | 1u;    /* ARPE, CEN */
+    pin_mode(PIN_BL_EN, GPIO_AF_PP);
+    pin_clr(PIN_BACKLIGHT);
+    pin_mode(PIN_BACKLIGHT, GPIO_OUT_PP);
 }
 
 void board_backlight(uint8_t pct) {
     if (pct > 100) pct = 100;
-    TIM1->CCR1 = (uint32_t)pct * 10u;
-    if (pct) pin_set(PIN_BL_EN); else pin_clr(PIN_BL_EN);
+    TIM3->CCR2 = (uint32_t)pct * 10u;
+    if (pct) pin_set(PIN_BACKLIGHT); else pin_clr(PIN_BACKLIGHT);
 }
 
 void wdt_init(void) {
@@ -82,8 +86,6 @@ void board_init(void) {
     pin_write(PIN_BTN_UP,    !BTN_UP_ACTIVE);    pin_mode(PIN_BTN_UP,    GPIO_IN_PULL);
     pin_write(PIN_BTN_DOWN,  !BTN_DOWN_ACTIVE);  pin_mode(PIN_BTN_DOWN,  GPIO_IN_PULL);
 
-    pin_clr(PIN_BL_EN);
-    pin_mode(PIN_BL_EN, GPIO_OUT_PP);
     backlight_pwm_init();          /* starts dark (0 %) */
 }
 

@@ -12,6 +12,8 @@ typedef struct {
 } font_t;
 
 extern const font_t font_s, font_m, font_l, font_xl;
+extern const font_t font_icon;          /* icons: U+E000 low-beam headlight */
+#define ICON_LOWBEAM "\xEE\x80\x80"     /* UTF-8 of U+E000 */
 
 /* draw UTF-8 text, returns the x after the last glyph */
 int  font_draw(int x, int y, const char *utf8, const font_t *f, uint16_t fg, uint16_t bg);

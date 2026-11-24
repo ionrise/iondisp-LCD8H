@@ -26,7 +26,7 @@ build:
 	mkdir -p build
 
 flash: build/$(TARGET).bin
-	python -m pyocd flash -t mm32f103rbt build/$(TARGET).bin --base-address 0x08000000
+	python -m pyocd cmd -t mm32f103rbt -f 1000000 -x tools/pyocd_flash.txt
 
 clean:
 	rm -rf build

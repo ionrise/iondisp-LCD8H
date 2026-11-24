@@ -95,11 +95,10 @@ static void draw_main(const ui_data_t *d) {
     field(0, 80, 7, 80, s, &font_m, C_WHITE, 0);
     dec1(v, sizeof v, (int32_t)(d->vbat_mv / 100)); snprintf(s, sizeof s, "%s V", v);
     field(1, 160, 7, 120, s, &font_m, C_LABEL, 0);
-    if (strcmp(cache[2], d->light ? "L" : "-")) {          /* headlight symbol */
+    if (strcmp(cache[2], d->light ? "L" : "-")) {          /* low-beam indicator, dashboard green */
         strcpy(cache[2], d->light ? "L" : "-");
-        lcd_fill_rect(292, 12, 34, 22, d->light ? C_YELLOW : C_BG);
-        if (d->light) { lcd_fill_rect(298, 16, 10, 14, C_BG); lcd_fill_rect(310, 18, 12, 2, C_BG);
-                        lcd_fill_rect(310, 22, 12, 2, C_BG); lcd_fill_rect(310, 26, 12, 2, C_BG); }
+        if (d->light) font_draw(292, 9, ICON_LOWBEAM, &font_icon, C_GREEN, C_BG);
+        else lcd_fill_rect(292, 9, 44, 28, C_BG);
     }
     /* faults are shown only once: red, on the bottom line (code + text) */
 

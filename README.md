@@ -142,6 +142,10 @@ The logo is generated with `python tools/mklogo.py assets/ionrise-logo-white.png
 - **Don't write `AFIO->MAPR` SWJ_CFG = 0b010 on this chip.** On STM32 that means "JTAG off, SWD on",
   but on the MM32 it locked out SWD. `board_init()` now waits about 3 s before touching any pins,
   so a debugger can always attach after power-up. There's no NRST wire on this board.
+- **`make flash` works while the display runs, no button needed** (`tools/pyocd_flash.txt`): it halts the CPU
+  without a reset (a reset would release the power latch PA4 and switch the display off), stretches the
+  watchdog to ~26 s over SWD, switches the clock back to the 8 MHz internal oscillator (MindMotion's flash
+  algorithm fails at 72 MHz), erases, programs, verifies and only then resets.
 - Flash with `make flash`, then `python -m pyocd cmd -t mm32f103rbt -c "compare 0x08000000 build/lcd8h.bin"` to verify.
 
 First run, with placeholder pins: the firmware boots, SysTick runs at exactly 1 ms (so F_CPU = 8 MHz is right),
@@ -156,7 +160,7 @@ bus isn't on PB0–PB7. No KT frames were received yet, so the pins are still to
 | TFT data D0–D15 | **PB0–PB15** (16-bit 8080) | panel drives all PB lines when CS+RD are low |
 | TFT RD / WR / DC / CS | **PC8 / PC9 / PC10 / PC11** | only combination that returns a valid ID; sleep-out changes status 0x08→0x98 |
 | TFT reset | none on the MCU (RC reset) | no candidate pin resets the panel |
-| Backlight | **PA8** (on/PWM) + **PA7** (driver enable, external pull-down), both active high | confirmed visually |
+| Backlight | **PA7** = brightness PWM (TIM3_CH2, 1 kHz) + **PA8** = driver supply on/off (RC delayed, no PWM) | blink and dimming tests on the display |
 | Keypad lines | PC0, PC1, PC2, PC6, PC7 (external pull-ups) | pull test; which button is which is still unknown, shown live on screen as `KEYS ...` |
 | Controller TX | PA9 (likely), drives a transistor base | sits at ~0.6 V |
 | USB 5 V output | not switched by the MCU: stays on whenever the display is on | every free pin driven high and low while a phone charged (2026-11-24) |

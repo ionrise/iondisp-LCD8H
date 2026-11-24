@@ -49,6 +49,7 @@ typedef struct {
 #define RCC_APB2_ADC1   (1u << 9)
 #define RCC_APB2_TIM1   (1u << 11)
 #define RCC_APB2_UART1  (1u << 14)
+#define RCC_APB1_TIM3   (1u << 1)
 #define RCC_APB1_UART2  (1u << 17)
 
 /* ---------------- UART (MindMotion layout - VERIFY) ---------------- */
@@ -112,6 +113,7 @@ typedef struct {
                   CCR1, CCR2, CCR3, CCR4, BDTR, DCR, DMAR;
 } TIM_TypeDef;
 #define TIM1 ((TIM_TypeDef *)0x40012C00UL)
+#define TIM3 ((TIM_TypeDef *)0x40000400UL)
 
 /* ---------------- Debug freeze (MM32 location, per vendor SVD) ---------------- */
 #define DBG_CR        (*(__IO uint32_t *)0x40007084UL)
