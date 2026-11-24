@@ -101,8 +101,7 @@ static void draw_main(const ui_data_t *d) {
         if (d->light) { lcd_fill_rect(298, 16, 10, 14, C_BG); lcd_fill_rect(310, 18, 12, 2, C_BG);
                         lcd_fill_rect(310, 22, 12, 2, C_BG); lcd_fill_rect(310, 26, 12, 2, C_BG); }
     }
-    if (d->err_code) snprintf(s, sizeof s, "E%02X", d->err_code); else s[0] = 0;
-    field(3, 360, 7, 112, s, &font_m, C_RED, 1);
+    /* faults are shown only once: red, on the bottom line (code + text) */
 
     /* speed */
     int32_t spd = mph() ? (int32_t)d->speed_x10 * 621 / 1000 : d->speed_x10;
