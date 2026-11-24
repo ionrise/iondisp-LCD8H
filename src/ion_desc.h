@@ -12,7 +12,8 @@ enum { DT_I32, DT_U32, DT_U16, DT_U8, DT_I8, DT_FLAG32, DT_FLAG8 };
 #define DF_BASIC   0x02   /* also shown on the Basic page */
 
 /* roles let the Basic page find the same setting in different layouts */
-enum { ROLE_NONE, ROLE_SPEED_LIMIT, ROLE_WHEEL_MM, ROLE_BATT_CURRENT, ROLE_PHASE_CURRENT };
+enum { ROLE_NONE, ROLE_SPEED_LIMIT, ROLE_WHEEL_MM, ROLE_BATT_CURRENT, ROLE_PHASE_CURRENT,
+       ROLE_REGEN_CURRENT, ROLE_THROTTLE, ROLE_LEGAL };
 
 typedef struct {
     const char *name;     /* <= 12 chars, shown in the menu */

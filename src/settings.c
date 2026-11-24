@@ -85,6 +85,12 @@ void settings_default_levels(void) {
     memcpy(g_set.level_pct, level_table[n - 3], 9);
 }
 
+void settings_reset_display(void) {
+    uint32_t odo = g_set.odo_m;
+    g_set = defaults;
+    g_set.odo_m = odo;
+}
+
 void settings_store_page(uint32_t addr, const void *data, unsigned len) {
     flash_unlock();
     page_erase(addr);

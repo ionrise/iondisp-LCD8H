@@ -15,12 +15,13 @@
 #define NUM(n, o, mn, mx, st, f) {n, o, DT_I32, 0, 1, 1, 0, "", mn, mx, st, f, 0}
 #define TICKMS(n, o, mn, mx)   {n, o, DT_I32, 0, 122, 1000, 0, "ms", mn, mx, 10, 0, 0}
 #define FLAG(n, b, f)          {n, 8, DT_FLAG32, b, 1, 1, 0, "", 0, 1, 1, f, 0}
+#define FLAGR(n, b, f, role)   {n, 8, DT_FLAG32, b, 1, 1, 0, "", 0, 1, 1, f, role}
 
 static const ion_desc_t ebics_v1[] = {
     CUR("PHASE CUR",   12, 600, B, ROLE_PHASE_CURRENT),
     MA ("BATT CUR",    16, 600, B, ROLE_BATT_CURRENT),
     CUR("REGEN CUR",   20, 300, 0, 0),
-    MA ("REGEN MAX",   24, 300, 0, 0),
+    MA ("REGEN MAX",   24, 300, B, ROLE_REGEN_CURRENT),
     MV ("CUTOFF",      28, 180, 900),
     MV ("FULL VOLT",   32, 200, 1000),
     MV ("VOLT RAMP",   36, 1, 50),
@@ -60,8 +61,8 @@ static const ion_desc_t ebics_v1[] = {
     {"ASSIST 3",    182, DT_U8, 0, 1, 1, 0, "%", 0, 100, 1, 0, 0},
     {"ASSIST 4",    183, DT_U8, 0, 1, 1, 0, "%", 0, 100, 1, 0, 0},
     {"ASSIST 5",    184, DT_U8, 0, 1, 1, 0, "%", 0, 100, 1, 0, 0},
-    FLAG("THROTTLE",    0, 0),
-    FLAG("LEGAL MODE",  1, 0),
+    FLAGR("THROTTLE",   0, B, ROLE_THROTTLE),
+    FLAGR("LEGAL MODE", 1, B, ROLE_LEGAL),
     FLAG("TORQUE SENS", 2, R),
     FLAG("TORQUE AD1",  3, R),
     FLAG("DIR DETECT",  4, 0),
@@ -76,7 +77,7 @@ static const ion_desc_t ebics_v1[] = {
 static const ion_desc_t kt_v1[] = {
     KT("CELLS",       4, "",    7, 20, 0, 0),
     KT("MOTOR CUR",   5, "A",   1, 40, B, ROLE_BATT_CURRENT),
-    KT("REGEN CUR",   6, "A",   0, 20, 0, 0),
+    KT("REGEN CUR",   6, "A",   0, 20, B, ROLE_REGEN_CURRENT),
     KT("THROTTLE T",  7, "",    1, 2, 0, 0),
     KT("PAS MAGNETS", 9, "",    1, 64, 0, 0),
     KT("PAS CADENCE", 10, "RPM", 10, 150, 0, 0),

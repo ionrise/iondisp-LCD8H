@@ -23,6 +23,7 @@ typedef struct {
 extern settings_t g_set;
 void settings_load(void);
 void settings_save(void);     /* journals the odometer; rewrites settings only if they changed */
-void settings_default_levels(void);   /* level_pct[] = KingMeter default table for pas_levels */
+void settings_default_levels(void);
+void settings_reset_display(void);    /* display defaults, odometer kept */   /* level_pct[] = KingMeter default table for pas_levels */
 void settings_store_page(uint32_t addr, const void *data, unsigned len);   /* erase 1 KB page + program */
 #endif

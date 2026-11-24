@@ -7,7 +7,9 @@
  *   DOWN hold           walk assist (while held)
  *   POWER click         cycle the info line (trip / odo / motor temp / voltage)
  *   POWER hold (1.2 s)  power off on release (saves odometer and settings)
- *   UP + DOWN hold      settings menu (only during the first 7 s after power on)
+ *   UP + DOWN hold      settings menu (only during the first 7 s after power on);
+ *                       in the menu: UP/DOWN move, POWER selects, UP+DOWN hold = Basic/Advanced,
+ *                       POWER hold = save and exit
  *
  * Controller protocol: IONRISE (protocol/IONRISE_PROTOCOL.md), KT, or AUTO
  * (IONRISE, falls back to KT when no IONRISE controller answers within 3 s).
@@ -88,6 +90,7 @@ static void update_ride(uint32_t dt_ms) {
         else if (g_kt_rx.error) set_error(g_kt_rx.error, "CTRL ERROR");
     }
 
+    if (menu_trip_reset) { menu_trip_reset = 0; d.trip_m = 0; trip_mm_frac = 0; }
     uint32_t mm = (uint32_t)d.speed_x10 * dt_ms / 36u;
     trip_mm_frac += mm;  odo_mm_frac += mm;
     d.trip_m += trip_mm_frac / 1000u; trip_mm_frac %= 1000u;
@@ -213,7 +216,7 @@ int main(void) {
             if (!use_ion || !ionlink_comm_ok()) d.vbat_mv = own;
             d.batt_pct = vbat_percent(d.vbat_mv, g_set.cells);
             if (in_menu) {
-                if (!menu_handle()) { in_menu = 0; ui_main_full_redraw(); board_backlight(g_set.brightness); }
+                if (!menu_handle(dt)) { in_menu = 0; ui_main_full_redraw(); board_backlight(g_set.brightness); }
             } else {
                 handle_buttons_main(&in_menu, dt);
                 if (!in_menu) ui_main_update(&d);
