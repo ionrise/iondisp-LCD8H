@@ -159,6 +159,7 @@ bus isn't on PB0–PB7. No KT frames were received yet, so the pins are still to
 | Backlight | **PA8** (on/PWM) + **PA7** (driver enable, external pull-down), both active high | confirmed visually |
 | Keypad lines | PC0, PC1, PC2, PC6, PC7 (external pull-ups) | pull test; which button is which is still unknown, shown live on screen as `KEYS ...` |
 | Controller TX | PA9 (likely), drives a transistor base | sits at ~0.6 V |
+| USB 5 V output | not switched by the MCU: stays on whenever the display is on | every free pin driven high and low while a phone charged (2026-11-24) |
 | Battery sense | **PA5** / ADC ch5, divider ≈31.4:1 (2001 counts at 50.6 V, `vbat_cal` = 103550) | settled ADC read; only PA0–PA7 have ADC on this chip (vendor SVD) |
 | Power latch | **PA4** (active high) | board stays on only while PA4 is high |
 
