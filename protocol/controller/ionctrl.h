@@ -11,7 +11,8 @@
 #include <stdint.h>
 #include "ionproto.h"
 
-/* link timeout: no valid TELEMETRY for this long -> link lost, assist 0 */
+/* no valid TELEMETRY for this long -> assist 0 at once; the session stays, control resumes with
+ * the next good TELEMETRY (only HELLO or a reboot ends the session) */
 #define IONC_LINK_TIMEOUT_MS   500u
 
 typedef struct {
@@ -39,8 +40,9 @@ uint8_t  ionc_port_action(uint8_t action, const uint8_t *arg); /* ION_ACT_*; ION
 void     ionc_port_link_lost(void);                            /* assist 0, walk off */
 
 /* ---- called by the firmware ---- */
+void    ionc_init(void);                  /* at start-up (clears the protocol state) */
 void    ionc_rx_byte(uint8_t b);          /* from the UART RX interrupt or a DMA ring reader */
 void    ionc_service(uint16_t now_ms);    /* main loop, >= every 10 ms; now_ms free-running */
-uint8_t ionc_linked(void);                /* 1 while an authenticated display talks to us */
+uint8_t ionc_linked(void);                /* 1 while an authenticated display sends valid telemetry */
 
 #endif

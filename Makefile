@@ -31,3 +31,16 @@ flash: build/$(TARGET).bin
 clean:
 	rm -rf build
 .PHONY: all flash clean
+
+# ---- PC simulation of the IONRISE link (real protocol code, simulated cable) ----
+# needs a host C compiler: zig (winget install zig.zig) or gcc
+HOSTCC  ?= zig cc
+SIM_SRC  = sim/sim.c src/ionlink.c src/ion_desc.c protocol/ionproto.c protocol/controller/ionctrl.c
+SIM_FLAGS = -O1 -g -Wall -Wextra -Iprotocol -Iprotocol/controller -Isrc
+sim: | build
+	$(HOSTCC) $(SIM_FLAGS) $(SIM_SRC) -o build/sim.exe
+	./build/sim.exe
+sim-kt: | build
+	$(HOSTCC) $(SIM_FLAGS) -DSIM_KT $(SIM_SRC) -o build/sim_kt.exe
+	./build/sim_kt.exe
+.PHONY: sim sim-kt

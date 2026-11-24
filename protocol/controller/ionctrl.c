@@ -11,6 +11,17 @@ static uint8_t  tx[ION_MAX_FRAME];
 static uint8_t  linked;
 static uint32_t nonce_c;
 static uint16_t last_ok_ms;
+static uint8_t  stale;            /* telemetry timed out: assist forced off, session kept */
+
+void ionc_init(void)
+{
+    rx.pos = 0;
+    frame_ready = 0;
+    linked = 0;
+    stale = 0;
+    nonce_c = 0;
+    last_ok_ms = 0;
+}
 
 void ionc_rx_byte(uint8_t b)
 {
@@ -18,7 +29,7 @@ void ionc_rx_byte(uint8_t b)
     if (ion_rx_byte(&rx, b)) frame_ready = 1;
 }
 
-uint8_t ionc_linked(void) { return linked; }
+uint8_t ionc_linked(void) { return linked && !stale; }
 
 static void reply(uint8_t cmd, uint8_t seq, const uint8_t *p, uint8_t n)
 {
@@ -58,6 +69,7 @@ static void handle(uint16_t now_ms)
         if (len < 3) { out[0] = ION_E_LENGTH; goto send; }
         if (ion_get16(in) != ion_proof(nonce_c, in[2])) { out[0] = ION_E_AUTH; goto send; }
         linked = 1;
+        stale = 0;
         last_ok_ms = now_ms;
         for (uint16_t i = 0; i < I->settings_size; i++) I->staging[i] = I->active[i];
         goto send;
@@ -68,6 +80,7 @@ static void handle(uint16_t now_ms)
     case ION_CMD_TELEMETRY:
         if (len < ION_TQ_LEN) { out[0] = ION_E_LENGTH; break; }
         last_ok_ms = now_ms;
+        stale = 0;
         ionc_port_control(in);
         ionc_port_telemetry(out);          /* telemetry has no status byte */
         n = ION_TR_LEN;
@@ -124,8 +137,10 @@ void ionc_service(uint16_t now_ms)
         handle(now_ms);
         frame_ready = 0;
     }
-    if (linked && (uint16_t)(now_ms - last_ok_ms) > IONC_LINK_TIMEOUT_MS) {
-        linked = 0;
+    /* no valid TELEMETRY for IONC_LINK_TIMEOUT_MS: assist off at once (safety), but keep the
+     * session so that control resumes with the next good TELEMETRY; a new HELLO / a reboot ends it */
+    if (linked && !stale && (uint16_t)(now_ms - last_ok_ms) > IONC_LINK_TIMEOUT_MS) {
+        stale = 1;
         ionc_port_link_lost();
     }
 }

@@ -3,23 +3,20 @@
  *
  * One request at a time. Sequence: HELLO -> AUTH -> READ the controller's active settings block ->
  * import it (first contact) or PUSH the stored profile + APPLY -> RUN (TELEMETRY at 10 Hz).
- * 5 missed responses -> comm lost (E30), back to HELLO every 300 ms.
+ * No valid telemetry for 0.7 s -> E30; telemetry keeps being requested. NOT_LINKED -> new handshake.
  */
 #include "ionlink.h"
 #include "ionproto.h"
-#include "kt_proto.h"      /* uart_send() */
-#include "settings.h"
-#include "board.h"
-#include "system.h"
+#include "ionlink_port.h"
 #include <string.h>
 #include <stddef.h>
 
-#define PROFILE_ADDR   0x0801F400UL
 #define PROFILE_MAGIC  0x494F4E50UL   /* "IONP" */
-#define RESP_TIMEOUT   150u
+#define COMM_LOST_MS   700u           /* no valid telemetry this long -> E30 */
 #define TELEM_PERIOD   100u
 #define HELLO_PERIOD   300u
-#define MAX_MISSES     5u
+#define MAX_RETRIES    6u             /* per handshake / sync request */
+#define CHUNK_MIN      8u             /* smallest READ / WRITE chunk on a bad line */
 #define CHUNK_READ     60u
 #define CHUNK_WRITE    32u
 #define MAX_PUSHES     2u             /* per power cycle: stops reboot loops if the controller keeps refusing */
@@ -31,7 +28,7 @@ static volatile uint8_t frame_ready;
 static uint8_t frame[ION_MAX_FRAME];
 
 static uint8_t state, seq, waiting, misses, comm_ok, ever_linked, rejected, pushes, import_req;
-static uint32_t t_sent, t_next;
+static uint32_t t_sent, t_next, t_timeout, t_last_tel;
 static uint32_t nonce_d;
 static ion_telem_t tel;
 static uint8_t ctrl_req[ION_TQ_LEN];
@@ -49,7 +46,7 @@ static uint8_t apply_mode;
 static uint32_t prof_crc(void) { return ion_crc32((const uint8_t *)&g_profile, offsetof(ion_profile_t, crc)); }
 
 static void profile_load(void) {
-    memcpy(&g_profile, (const void *)PROFILE_ADDR, sizeof g_profile);
+    il_profile_read(&g_profile, sizeof g_profile);
     if (g_profile.magic != PROFILE_MAGIC || g_profile.crc != prof_crc() || g_profile.size > 256)
         memset(&g_profile, 0, sizeof g_profile);
 }
@@ -57,7 +54,7 @@ static void profile_load(void) {
 static void profile_save(void) {
     g_profile.magic = PROFILE_MAGIC;
     g_profile.crc = prof_crc();
-    settings_store_page(PROFILE_ADDR, &g_profile, sizeof g_profile);
+    il_profile_write(&g_profile, sizeof g_profile);
 }
 
 uint8_t ionlink_profile_valid(void) { return g_profile.magic == PROFILE_MAGIC && g_profile.size; }
@@ -71,13 +68,37 @@ void ionlink_rx_byte(uint8_t b) {
     if (ion_rx_byte(&rx, b)) { memcpy(frame, rx.buf, (size_t)rx.buf[1] + 4u); frame_ready = 1; }
 }
 
-static void send(uint8_t cmd, const uint8_t *p, uint8_t n) {
+/* last request, kept for retransmission (handshake / sync requests are idempotent) */
+static uint8_t last_cmd, last_len, last_payload[ION_MAX_PAYLOAD], retries;
+
+/* expected response frame length, for the timeout */
+static uint8_t resp_len(void) {
+    switch (last_cmd) {
+    case ION_CMD_HELLO:     return 26;
+    case ION_CMD_TELEMETRY: return ION_TR_LEN + 6;
+    case ION_CMD_SET_READ:  return (uint8_t)(last_payload[3] + 9);
+    default:                return 7;
+    }
+}
+
+static void transmit(void) {
     uint8_t f[ION_MAX_FRAME];
-    seq++;
+    seq++;                                     /* a late answer to the old SEQ is ignored */
     frame_ready = 0;
-    uart_send(f, ion_build(f, cmd, seq, p, n));
-    waiting = cmd;
-    t_sent = millis();
+    uint8_t n = ion_build(f, last_cmd, seq, last_payload, last_len);
+    il_uart_send(f, n);
+    waiting = last_cmd;
+    t_sent = il_millis();
+    /* both frames at ~1.04 ms per byte + 30 ms for the controller's main loop */
+    t_timeout = (uint32_t)(n + resp_len()) * 105u / 100u + 30u;
+}
+
+static void send(uint8_t cmd, const uint8_t *p, uint8_t n) {
+    last_cmd = cmd;
+    last_len = n;
+    memcpy(last_payload, p, n);
+    retries = 0;
+    transmit();
 }
 
 static void link_restart(uint32_t now) {
@@ -90,16 +111,27 @@ static void link_restart(uint32_t now) {
 /* ---------------- requests ---------------- */
 static void req_hello(void) {
     uint8_t p[10] = {ION_PROTO_MAJOR, ION_PROTO_MINOR, ION_DISPLAY_IONDISP_LCD8H, 0};
-    nonce_d = millis() ^ (SysTick->VAL << 12) ^ (ADC1->ADDATA << 20) ^ 0x5A5A1234u;
+    nonce_d = il_random();
     ion_put32(p + 4, nonce_d);
     ion_put16(p + 8, 0x0100);   /* iondisp firmware 1.0 */
     send(ION_CMD_HELLO, p, 10);
 }
 
+/* chunk sizes adapt to the line: halved after a failed attempt, grown after successes */
+static uint8_t chunk_r = CHUNK_READ, chunk_w = CHUNK_WRITE, last_n, check_only;
+
+/* where the block keeps its own integrity value (CRC-32 / checksum) */
+static uint8_t integrity(uint16_t *off, uint8_t *len) {
+    if (c_layout == ION_LAYOUT_EBICS_V1 && c_size == 256) { *off = 252; *len = 4; return 1; }
+    if (c_layout == ION_LAYOUT_KT_V1 && c_size == 32)     { *off = 31;  *len = 1; return 1; }
+    return 0;
+}
+
 static void req_read(void) {
     uint8_t p[4] = {ION_SPACE_ACTIVE};
-    uint16_t n = c_size - rw_off;
-    if (n > CHUNK_READ) n = CHUNK_READ;
+    uint16_t n = c_size - rw_off, ioff; uint8_t ilen;
+    if (n > chunk_r) n = chunk_r;
+    if (check_only && integrity(&ioff, &ilen)) n = ilen;
     ion_put16(p + 1, rw_off);
     p[3] = (uint8_t)n;
     send(ION_CMD_SET_READ, p, 4);
@@ -109,7 +141,7 @@ static void req_read(void) {
 static uint8_t next_diff(void) {
     while (rw_off < c_size) {
         uint16_t n = c_size - rw_off;
-        if (n > CHUNK_WRITE) n = CHUNK_WRITE;
+        if (n > chunk_w) n = chunk_w;
         if (memcmp(g_profile.data + rw_off, ctrl_blk + rw_off, n)) return 1;
         rw_off += n;
     }
@@ -119,9 +151,10 @@ static uint8_t next_diff(void) {
 static void req_write(void) {
     uint8_t p[2 + CHUNK_WRITE];
     uint16_t n = c_size - rw_off;
-    if (n > CHUNK_WRITE) n = CHUNK_WRITE;
+    if (n > chunk_w) n = chunk_w;
     ion_put16(p, rw_off);
     memcpy(p + 2, g_profile.data + rw_off, n);
+    last_n = (uint8_t)n;
     send(ION_CMD_SET_WRITE, p, (uint8_t)(2 + n));
 }
 
@@ -191,14 +224,34 @@ static void handle_resp(uint32_t now) {
         if (len < 1 || p[0] != ION_OK) { link_restart(now); return; }
         ever_linked = 1;
         comm_ok = 1;
-        rw_off = 0;
+        t_last_tel = now;
         state = IL_READ;
+        {   /* known profile: read only the block's integrity value first */
+            uint16_t ioff; uint8_t ilen;
+            check_only = !import_req && ionlink_profile_valid() && g_profile.family == c_family &&
+                         g_profile.layout_id == c_layout && g_profile.layout_ver == c_layout_ver &&
+                         g_profile.size == c_size && integrity(&ioff, &ilen);
+            rw_off = check_only ? ioff : 0;
+        }
         req_read();
         return;
 
     case ION_CMD_SET_READ: {
         if (len < 4 || p[0] != ION_OK || ion_get16(p + 1) != rw_off) { link_restart(now); return; }
         uint8_t n = (uint8_t)(len - 3);
+        if (chunk_r < CHUNK_READ) chunk_r = (uint8_t)(chunk_r + 8 > CHUNK_READ ? CHUNK_READ : chunk_r + 8);
+        if (check_only) {
+            check_only = 0;
+            if (!memcmp(p + 3, g_profile.data + rw_off, n)) {   /* same block as our profile */
+                memcpy(ctrl_blk, g_profile.data, c_size);
+                state = IL_RUN;
+                t_next = now;
+                return;
+            }
+            rw_off = 0;                                       /* differs: read it all */
+            req_read();
+            return;
+        }
         memcpy(ctrl_blk + rw_off, p + 3, n);
         rw_off += n;
         if (rw_off < c_size) { req_read(); return; }
@@ -207,7 +260,8 @@ static void handle_resp(uint32_t now) {
     }
     case ION_CMD_SET_WRITE:
         if (len < 1 || p[0] != ION_OK) { rejected = 1; state = IL_RUN; return; }
-        { uint16_t rem = (uint16_t)(c_size - rw_off); rw_off = (uint16_t)(rw_off + (rem > CHUNK_WRITE ? CHUNK_WRITE : rem)); }
+        rw_off = (uint16_t)(rw_off + last_n);
+        if (chunk_w < CHUNK_WRITE) chunk_w = (uint8_t)(chunk_w + 8 > CHUNK_WRITE ? CHUNK_WRITE : chunk_w + 8);
         if (next_diff()) { req_write(); return; }
         state = IL_APPLY;
         send(ION_CMD_SET_APPLY, &apply_mode, 1);
@@ -239,6 +293,7 @@ static void handle_resp(uint32_t now) {
         tel.errors = ion_get16(p + ION_TR_ERRORS);
         tel.error_code = p[ION_TR_ERROR_CODE];
         comm_ok = 1;
+        t_last_tel = now;
         return;
 
     default:
@@ -252,12 +307,12 @@ void ionlink_init(void) {
     memset(&rx, 0, sizeof rx);
     frame_ready = 0;
     pushes = 0;
-    g_uart_ion = 1;
-    link_restart(millis());
-    t_next = millis() + 50;
+    il_uart_attach(1);
+    link_restart(il_millis());
+    t_next = il_millis() + 50;
 }
 
-void ionlink_stop(void) { g_uart_ion = 0; state = IL_OFF; }
+void ionlink_stop(void) { il_uart_attach(0); state = IL_OFF; }
 
 void ionlink_control(uint8_t assist, uint8_t level, uint8_t levels, uint8_t flags,
                      uint16_t speed_limit, uint8_t power_pct) {
@@ -275,12 +330,29 @@ static uint8_t pending_action;
 void ionlink_poll(uint32_t now) {
     if (state == IL_OFF) return;
     if (frame_ready) { handle_resp(now); frame_ready = 0; }
+    if (comm_ok && state == IL_RUN && now - t_last_tel > COMM_LOST_MS) comm_ok = 0;   /* E30 */
 
     if (waiting) {
-        if (now - t_sent < RESP_TIMEOUT) return;
+        if (now - t_sent < t_timeout) return;
         waiting = 0;
-        if (++misses >= MAX_MISSES) { misses = 0; link_restart(now); return; }
-        if (state != IL_RUN) { link_restart(now); return; }   /* handshake/sync: start over */
+        if (state != IL_RUN && state != IL_HELLO) {           /* handshake / sync: retry */
+            uint8_t r = (uint8_t)(retries + 1);
+            if (r > MAX_RETRIES) { link_restart(now); return; }
+            if (state == IL_READ) {                           /* smaller chunk, same position */
+                chunk_r = (uint8_t)(chunk_r / 2 < CHUNK_MIN ? CHUNK_MIN : chunk_r / 2);
+                req_read();
+            } else if (state == IL_PUSH) {
+                chunk_w = (uint8_t)(chunk_w / 2 < CHUNK_MIN ? CHUNK_MIN : chunk_w / 2);
+                req_write();
+            } else {
+                transmit();
+            }
+            retries = r;
+            return;
+        }
+        /* telemetry missing: keep asking (E30 comes from COMM_LOST_MS); a rebooted controller
+         * answers NOT_LINKED and that restarts the handshake */
+        if (misses < 255) misses++;
     }
     if ((int32_t)(now - t_next) < 0) return;
 

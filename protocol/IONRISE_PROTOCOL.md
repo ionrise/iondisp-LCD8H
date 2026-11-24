@@ -80,11 +80,12 @@ blocks the next real frame. A frame is accepted only with a correct CRC.
 | Rule | Value |
 |---|---|
 | Controller response time | starts sending within **20 ms** after the last byte of the request |
-| Display response timeout | **60 ms** + transmission time of the expected response |
+| Display response timeout | (request bytes + expected response bytes) × 1.05 ms + **30 ms** |
 | TELEMETRY rate | every **100 ms** (10 Hz). Other requests are slotted between two telemetry exchanges. |
-| Link loss, controller | no valid TELEMETRY for **500 ms** → `linked = 0`, assist 0, walk off. Light keeps its state. A new HELLO/AUTH is needed. |
-| Link loss, display | **5** missing or bad responses in a row → shows error **E30** and restarts with HELLO every 300 ms |
-| Retries | the display may resend a request with the same SEQ; the controller treats it as a new request (all requests are idempotent except ACTION) |
+| Telemetry lost, controller | no valid TELEMETRY for **500 ms** → assist 0 and walk off **at once**. The session stays: the next valid TELEMETRY resumes control. Only HELLO or a controller reboot ends the session. |
+| Telemetry lost, display | no valid TELEMETRY for **0.7 s** → shows **E30**, keeps requesting telemetry. A `NOT_LINKED` answer (controller rebooted) starts a new handshake. |
+| Handshake / sync retries | a lost answer during AUTH / SET_READ / SET_WRITE / SET_APPLY is retried up to **6 times** before starting over with HELLO. SET_READ / SET_WRITE halve their chunk size after each failure (60 → 8 bytes) and grow it again after successes. |
+| Reconnect | with a stored profile the display first reads only the block's integrity value (CRC-32 at 252, KT checksum at 31); the full block is read only when it differs. |
 
 Bus load at 10 Hz: telemetry request 14 bytes + response 28 bytes = 42 ms per 100 ms.
 
@@ -564,7 +565,20 @@ TELEM resp: A5 18 90 03 E6 09 C6 13 7B 00 FA 00 29 23 48 FF FF FF 96 30 0D 10 00
 SET_READ  : A5 06 20 04 00 3C 00 08 29 DD
 ```
 
-## 12. Versioning
+## 12. Verification
+
+`make sim` (EBiCS layout) and `make sim-kt` (KT layout) build the **real** protocol code for the PC
+(`src/ionlink.c`, `src/ion_desc.c`, `protocol/ionproto.c`, `protocol/controller/ionctrl.c`) and join display and
+controller with a simulated 9600 baud cable. Scenarios: first contact, live and reboot settings changes, controller
+power cycle, controller rejecting every block, a bad cable (0.4 % damaged bytes), a very noisy (4 %) and an extreme
+(20 %) line, a 3 s cable cut, 2 million random bytes into each receiver, and an impostor display. Requirements:
+no corrupted value is ever accepted, updates arrive at the physical limit of the line, E30 within 1 s of a real
+outage, assist off within 0.6 s, recovery within 1 s, no reboot loops.
+
+The same source files are used by iondisp, EBiCS Lishui and EBiCS Kunteng, so a fix is made once. They compile
+unchanged with arm-none-eabi-gcc (Cortex-M3: 1 032 bytes) and SDCC (STM8: 1 873 bytes).
+
+## 13. Versioning
 
 - **Major** changes break compatibility (frame format, meaning of existing fields). A display only talks to the same
   major version.
