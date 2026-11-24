@@ -5,15 +5,17 @@ CC      = arm-none-eabi-gcc
 OBJCOPY = arm-none-eabi-objcopy
 SIZE    = arm-none-eabi-size
 CFLAGS  = -mcpu=cortex-m3 -mthumb -Os -g -Wall -Wextra -std=gnu11 \
-          -ffunction-sections -fdata-sections -Isrc $(EXTRA_CFLAGS)
+          -ffunction-sections -fdata-sections -Isrc -Iprotocol $(EXTRA_CFLAGS)
 LDFLAGS = -mcpu=cortex-m3 -mthumb -T mm32f103rb.ld -nostartfiles \
           -Wl,--gc-sections -specs=nano.specs -specs=nosys.specs
 SRC     = $(wildcard src/*.c)
-OBJ     = $(SRC:src/%.c=build/%.o)
+OBJ     = $(SRC:src/%.c=build/%.o) build/ionproto.o
 
 all: build/$(TARGET).bin
 
-build/%.o: src/%.c src/*.h | build
+build/%.o: src/%.c src/*.h protocol/ionproto.h | build
+	$(CC) $(CFLAGS) -c $< -o $@
+build/ionproto.o: protocol/ionproto.c protocol/ionproto.h | build
 	$(CC) $(CFLAGS) -c $< -o $@
 build/$(TARGET).elf: $(OBJ)
 	$(CC) $(LDFLAGS) $^ -o $@

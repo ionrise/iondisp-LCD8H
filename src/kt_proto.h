@@ -32,4 +32,6 @@ typedef struct {            /* display -> controller (13-byte frame) */
 extern volatile kt_rx_t g_kt_rx;
 void kt_init(void);
 void kt_send(const kt_tx_t *t);
+void uart_send(const uint8_t *p, uint8_t n);   /* blocking, shared by both protocols */
+extern volatile uint8_t g_uart_ion;
 #endif

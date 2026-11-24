@@ -6,8 +6,10 @@
 #include "kt_proto.h"
 #include "board.h"
 #include "system.h"
+#include "ionlink.h"
 
 volatile kt_rx_t g_kt_rx;
+volatile uint8_t g_uart_ion;     /* 1 = bytes go to the IONRISE receiver, 0 = KT protocol */
 
 static uint8_t rx_buf[12];
 static uint8_t rx_pos;
@@ -47,6 +49,7 @@ static void parse_frame(const uint8_t *b) {
 void KT_UART_IRQHandler(void) {
     while (KT_UART->CSR & UART_CSR_RXAVL) {
         uint8_t c = (uint8_t)KT_UART->RDR;
+        if (g_uart_ion) { ionlink_rx_byte(c); continue; }
         if (rx_pos == 0 && c != 0x41) continue;   /* hunt for header */
         rx_buf[rx_pos++] = c;
         if (rx_pos == 12) { parse_frame(rx_buf); rx_pos = 0; }
@@ -58,6 +61,8 @@ static void tx_byte(uint8_t c) {
     while (KT_UART->CSR & UART_CSR_TXFULL) {}
     KT_UART->TDR = c;
 }
+
+void uart_send(const uint8_t *p, uint8_t n) { while (n--) tx_byte(*p++); }
 
 void kt_send(const kt_tx_t *t) {
     uint8_t b[13];

@@ -11,6 +11,11 @@ typedef struct {
     uint8_t  assist;          /* last assist level */
     uint8_t  brightness;      /* backlight %, 10..100 */
     uint8_t  units;           /* 0 = km/h + km, 1 = mph + miles */
+    uint8_t  proto;           /* 0 = auto (IONRISE, else KT), 1 = IONRISE, 2 = KT */
+    uint8_t  pas_levels;      /* 3..9 */
+    uint8_t  level_pct[9];    /* assist % of levels 1..9 */
+    uint8_t  auto_off_min;    /* 0 = never */
+    uint8_t  reserved[3];
     uint32_t vbat_cal;        /* mV at ADC full scale (4095), calibrate in menu */
     uint32_t odo_m;           /* odometer baseline, metres (latest value lives in the journal) */
     uint32_t crc;
@@ -18,4 +23,6 @@ typedef struct {
 extern settings_t g_set;
 void settings_load(void);
 void settings_save(void);     /* journals the odometer; rewrites settings only if they changed */
+void settings_default_levels(void);   /* level_pct[] = KingMeter default table for pas_levels */
+void settings_store_page(uint32_t addr, const void *data, unsigned len);   /* erase 1 KB page + program */
 #endif

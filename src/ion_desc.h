@@ -1,0 +1,47 @@
+/*
+ * ion_desc.h - descriptions of the controller settings layouts (IONRISE_PROTOCOL.md section 8):
+ * name, offset, type, scaling to real units, range, live/reboot.
+ */
+#ifndef ION_DESC_H
+#define ION_DESC_H
+#include <stdint.h>
+
+enum { DT_I32, DT_U32, DT_U16, DT_U8, DT_I8, DT_FLAG32, DT_FLAG8 };
+
+#define DF_REBOOT  0x01   /* only takes effect after a controller reboot */
+#define DF_BASIC   0x02   /* also shown on the Basic page */
+
+/* roles let the Basic page find the same setting in different layouts */
+enum { ROLE_NONE, ROLE_SPEED_LIMIT, ROLE_WHEEL_MM, ROLE_BATT_CURRENT, ROLE_PHASE_CURRENT };
+
+typedef struct {
+    const char *name;     /* <= 12 chars, shown in the menu */
+    uint16_t off;         /* byte offset in the block */
+    uint8_t  type;        /* DT_* */
+    uint8_t  bit;         /* bit number for DT_FLAG* */
+    int32_t  mul, div;    /* shown = raw * mul / div (shown is x10^dec) */
+    uint8_t  dec;         /* decimals of the shown value */
+    const char *unit;
+    int32_t  min, max, step;   /* in shown units (x10^dec) */
+    uint8_t  flags;       /* DF_* */
+    uint8_t  role;        /* ROLE_* */
+} ion_desc_t;
+
+typedef struct {
+    uint8_t layout_id, layout_ver;
+    uint16_t size;
+    const ion_desc_t *items;
+    uint8_t count;
+} ion_layout_t;
+
+const ion_layout_t *ion_layout_find(uint8_t id, uint8_t ver);
+
+int32_t ion_desc_get(const ion_desc_t *d, const uint8_t *block);          /* shown units */
+void    ion_desc_set(const ion_desc_t *d, uint8_t *block, int32_t shown);
+void    ion_desc_format(const ion_desc_t *d, int32_t shown, char *out, int n); /* "25.0 A" */
+
+/* recompute the block's own integrity field (CRC-32 / KT checksum) */
+void    ion_layout_seal(const ion_layout_t *L, uint8_t *block);
+uint32_t ion_crc32(const uint8_t *p, uint32_t n);
+
+#endif

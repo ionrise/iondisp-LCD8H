@@ -52,6 +52,18 @@ void board_init(void) {
     RCC->APB2ENR |= RCC_APB2_AFIO | RCC_APB2_GPIOA | RCC_APB2_GPIOB |
                     RCC_APB2_GPIOC | RCC_APB2_GPIOD;
 
+    /* Only a real switch-on may latch the power: POWER held (PA6 high) or a watchdog /
+     * software reset (crash recovery, flashing, settings reboot). Any other start is
+     * the controller back-feeding the display through the cable: stay off. */
+    uint32_t csr = RCC->CSR;
+    RCC->CSR |= 1u << 24;                                     /* RMVF: clear reset flags */
+    pin_clr(PIN_BTN_POWER); pin_mode(PIN_BTN_POWER, GPIO_IN_PULL);   /* pull-down */
+    for (volatile int i = 0; i < 2000; i++) {}                /* let the input settle */
+    int soft = (csr & ((1u << 28) | (1u << 29))) != 0;        /* SFTRSTF | IWDGRSTF */
+    if (!soft && pin_read(PIN_BTN_POWER) != BTN_POWER_ACTIVE) {
+        for (;;) {}                                           /* not switched on: keep dark */
+    }
+
     /* Latch power FIRST so the board stays on after the button is released. */
     pin_t hold[] = { PIN_PWR_HOLD, PIN_PWR_HOLD3 };
     for (unsigned i = 0; i < 2; i++) {

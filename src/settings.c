@@ -12,7 +12,7 @@
 #define SET_ADDR   0x0801F800UL
 #define ODO_ADDR   0x0801FC00UL
 #define ODO_SLOTS  128u
-#define SET_MAGIC  0x4C43443AUL  /* bump when defaults/layout change */
+#define SET_MAGIC  0x4C43443BUL  /* bump when defaults/layout change */
 
 settings_t g_set;
 
@@ -21,6 +21,7 @@ static const settings_t defaults = {
     .p1 = 46, .p2 = 1, .p3 = 1, .p4 = 0, .p5 = 12,
     .c1 = 2, .c2 = 0, .c4 = 0, .c5 = 10, .c12 = 4, .c13 = 0, .c14 = 1,
     .cells = 13, .assist = 1, .brightness = 100, .units = 0,
+    .proto = 0, .pas_levels = 5, .level_pct = {40, 55, 70, 85, 95}, .auto_off_min = 0,   /* 0 = stays on (development) */
     .vbat_cal = 103550,  /* 50.6 V -> 2001 counts on PA5 */
     .odo_m = 0,
 };
@@ -70,6 +71,24 @@ static void journal_write(uint32_t odo) {
     flash_unlock();
     if (next >= ODO_SLOTS) { page_erase(ODO_ADDR); next = 0; }
     program(ODO_ADDR + next * 8u, e, sizeof e);
+    flash_lock();
+}
+
+/* PAS level defaults (KingMeter KM5S manual, Appendix 3; 4/6/8 levels interpolated) */
+static const uint8_t level_table[7][9] = {
+    {47, 72, 92}, {42, 60, 78, 94}, {40, 55, 70, 85, 95}, {37, 50, 63, 76, 88, 96},
+    {35, 46, 57, 68, 79, 90, 97}, {30, 40, 50, 60, 70, 80, 90, 97}, {25, 34, 43, 52, 61, 70, 79, 88, 96},
+};
+void settings_default_levels(void) {
+    uint8_t n = g_set.pas_levels;
+    if (n < 3 || n > 9) n = g_set.pas_levels = 5;
+    memcpy(g_set.level_pct, level_table[n - 3], 9);
+}
+
+void settings_store_page(uint32_t addr, const void *data, unsigned len) {
+    flash_unlock();
+    page_erase(addr);
+    program(addr, data, len);
     flash_lock();
 }
 
