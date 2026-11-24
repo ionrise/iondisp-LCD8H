@@ -18,6 +18,9 @@ extern uint32_t g_lcd_id;   /* read this with the debugger to identify the panel
 void lcd_init(void);
 void lcd_fill_rect(int x, int y, int w, int h, uint16_t color);
 void lcd_clear(uint16_t color);
+void lcd_stream_begin(int x, int y, int w, int h);
+void lcd_stream_pixel(uint16_t c);
+void lcd_stream_end(void);
 /* draws ASCII text with a 5x7 font scaled by 'scale'; returns end x */
 int  lcd_text(int x, int y, const char *s, int scale, uint16_t fg, uint16_t bg);
 /* 1-bit run-length image (runs alternate bg/fg, starting with bg; 255 = continue) */

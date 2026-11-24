@@ -129,6 +129,11 @@ void lcd_rle_mono(int x, int y, int w, int h, const uint8_t *rle, unsigned len, 
     pin_set(PIN_LCD_CS);
 }
 
+/* streaming access for the font renderer */
+void lcd_stream_begin(int x, int y, int w, int h) { pin_clr(PIN_LCD_CS); set_window(x, y, x + w - 1, y + h - 1); }
+void lcd_stream_pixel(uint16_t c) { wr_pixel(c); }
+void lcd_stream_end(void) { pin_set(PIN_LCD_CS); }
+
 void lcd_fill_rect(int x, int y, int w, int h, uint16_t color) {
     if (w <= 0 || h <= 0) return;
     pin_clr(PIN_LCD_CS);

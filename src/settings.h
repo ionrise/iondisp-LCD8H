@@ -15,7 +15,9 @@ typedef struct {
     uint8_t  pas_levels;      /* 3..9 */
     uint8_t  level_pct[9];    /* assist % of levels 1..9 */
     uint8_t  auto_off_min;    /* 0 = never */
-    uint8_t  reserved[3];
+    uint8_t  batt_ah;         /* battery capacity Ah (0 = 14) */
+    uint8_t  night_pct;       /* backlight % while the light is on (0 = 40) */
+    uint8_t  lang;            /* 0 = čeština, 1 = English */
     uint32_t vbat_cal;        /* mV at ADC full scale (4095), calibrate in menu */
     uint32_t odo_m;           /* odometer baseline, metres (latest value lives in the journal) */
     uint32_t crc;
@@ -26,4 +28,5 @@ void settings_save(void);     /* journals the odometer; rewrites settings only i
 void settings_default_levels(void);
 void settings_reset_display(void);    /* display defaults, odometer kept */   /* level_pct[] = KingMeter default table for pas_levels */
 void settings_store_page(uint32_t addr, const void *data, unsigned len);   /* erase 1 KB page + program */
+void settings_program(uint32_t addr, const void *data, unsigned len);      /* program erased flash */
 #endif

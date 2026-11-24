@@ -1,0 +1,74 @@
+/* lang.c - Czech / English texts (UTF-8). g_set.lang: 0 = čeština, 1 = English. */
+#include "lang.h"
+#include "settings.h"
+#include <string.h>
+
+static const char *const T[S_COUNT][2] = {
+    [S_KMH] = {"km/h", "km/h"},           [S_MPH] = {"mph", "mph"},
+    [S_KM] = {"km", "km"},                [S_MI] = {"mi", "mi"},
+    [S_ASSIST] = {"ASISTENCE", "ASSIST"}, [S_WALK] = {"CHŮZE", "WALK"},
+    [S_TRIP] = {"Trasa", "Trip"},         [S_RANGE] = {"Dojezd", "Range"},
+    [S_ODO] = {"Celkem", "Odometer"},
+    [S_SCR_TRIP] = {"JÍZDA", "TRIP"},     [S_SCR_LIVE] = {"MOTOR A BATERIE", "MOTOR & BATTERY"},
+    [S_DISTANCE] = {"Vzdálenost", "Distance"},   [S_RIDE_TIME] = {"Čas jízdy", "Ride time"},
+    [S_AVG] = {"Průměr", "Average"},             [S_MAX] = {"Maximum", "Maximum"},
+    [S_ENERGY] = {"Energie", "Energy"},          [S_CONSUMPTION] = {"Spotřeba", "Consumption"},
+    [S_BATTERY] = {"Baterie", "Battery"},        [S_CHARGE_USED] = {"Odebráno", "Charge used"},
+    [S_VMIN] = {"Min. napětí", "Min. voltage"},  [S_POWER] = {"Výkon", "Power"},
+    [S_CURRENT] = {"Proud", "Current"},          [S_VOLTAGE] = {"Napětí", "Voltage"},
+    [S_PHASE] = {"Fázový proud", "Phase curr."}, [S_MOTOR_TEMP] = {"Tepl. motoru", "Motor temp"},
+    [S_CTRL_TEMP] = {"Tepl. ŘJ", "Ctrl temp"}, [S_CADENCE] = {"Kadence", "Cadence"},
+    [S_ASSIST_USED] = {"Asist. skut.", "Assist used"}, [S_POWER_60S] = {"Výkon 60 s", "Power 60 s"},
+    [S_SETTINGS] = {"NASTAVENÍ", "SETTINGS"},    [S_ADVANCED] = {"POKROČILÉ", "ADVANCED"},
+    [S_NEVER] = {"NIKDY", "NEVER"},              [S_AUTO] = {"AUTO", "AUTO"},
+    [S_ON] = {"ZAP", "ON"},                      [S_OFF] = {"VYP", "OFF"},
+    [S_BYE] = {"NASHLE", "BYE"},                 [S_ERRLOG] = {"- ZÁZNAM CHYB -", "- ERROR LOG -"},
+    [S_NO_ERRORS] = {"žádné chyby", "no errors"},
+};
+
+const char *tr(int id) {
+    if (id < 0 || id >= S_COUNT) return "";
+    const char *s = T[id][g_set.lang ? 1 : 0];
+    return s ? s : T[id][1];
+}
+
+/* English menu / setting / error name -> Czech */
+static const char *const N[][2] = {
+    /* menu, display settings */
+    {"PAS LEVELS", "STUPNĚ PAS"}, {"BRIGHTNESS", "JAS"}, {"NIGHT BRIGHT", "JAS V NOCI"}, {"UNITS", "JEDNOTKY"},
+    {"AUTO OFF", "AUTO VYP"}, {"PROTOCOL", "PROTOKOL"}, {"BATT CELLS", "ČLÁNKY BAT."}, {"BATT AH", "KAPACITA AH"},
+    {"VBAT CAL", "KALIB. NAPĚTÍ"}, {"LANGUAGE", "JAZYK"}, {"LEVEL", "STUPEŇ"},
+    {"CONTROLLER", "ŘÍDICÍ JEDN."}, {"LINK", "SPOJENÍ"}, {"SETTINGS", "NASTAVENÍ"},
+    {"IMPORT CTRL", "NAČÍST Z ŘJ"}, {"HALL DETECT", "DETEKCE HALL"}, {"CTRL REBOOT", "RESTART ŘJ"},
+    {"CLEAR ERRORS", "SMAZAT CHYBY"}, {"TRIP RESET", "NULOVAT TRASU"}, {"DISPLAY RESET", "RESET DISPLEJE"},
+    {"CLEAR LOG", "SMAZAT ZÁZNAM"}, {"- CONTROLLER -", "- ŘÍDICÍ JEDNOTKA -"},
+    {"SEARCHING", "HLEDÁM"}, {"OK", "OK"}, {"SYNC", "SYNCHR."}, {"KT PROTOCOL", "PROTOKOL KT"},
+    {"DEFAULTS", "VÝCHOZÍ"}, {"CTRL FLASH", "ULOŽENÉ V ŘJ"}, {"REJECTED", "ODMÍTNUTO"}, {"DISPLAY", "Z DISPLEJE"},
+    /* controller settings (EBiCS + KT layouts) */
+    {"PHASE CUR", "FÁZOVÝ PROUD"}, {"BATT CUR", "PROUD BAT."}, {"REGEN CUR", "PROUD REKUP."},
+    {"REGEN MAX", "REKUPERACE"}, {"CUTOFF", "VYPÍNACÍ NAP."}, {"FULL VOLT", "PLNÉ NAPĚTÍ"},
+    {"VOLT RAMP", "NAP. RAMPA"}, {"SPEED LIM", "LIMIT RYCHL."}, {"WHEEL", "OBVOD KOLA"},
+    {"GEAR RATIO", "PŘEVOD"}, {"PAS PULSES", "PULZY PAS"}, {"SPD MAGNETS", "MAGNETY RYCHL."},
+    {"WALK CUR", "PROUD CHŮZE"}, {"PAS TIMEOUT", "TIMEOUT PAS"}, {"RAMP END", "KONEC RAMPY"},
+    {"THR OFFSET", "PLYN OFFSET"}, {"THR MAX", "PLYN MAX"}, {"MTEMP DERATE", "TEPL. OMEZENÍ"},
+    {"MTEMP MAX", "TEPL. MAX"}, {"REVERSE", "OPAČNÝ SMĚR"}, {"CUR RAMP", "PROUD. RAMPA"},
+    {"FW CUR", "ODBUZ. PROUD"}, {"FW BATT", "ODBUZ. BAT."}, {"FW RAMP", "ODBUZ. RAMPA"}, {"FW VOLT", "ODBUZ. NAP."},
+    {"MELODY", "MELODIE"}, {"ASSIST 1", "ASISTENCE 1"}, {"ASSIST 2", "ASISTENCE 2"}, {"ASSIST 3", "ASISTENCE 3"},
+    {"ASSIST 4", "ASISTENCE 4"}, {"ASSIST 5", "ASISTENCE 5"}, {"THROTTLE", "PLYN"}, {"LEGAL MODE", "LEGÁLNÍ REŽIM"},
+    {"TORQUE SENS", "SNÍMAČ MOMENTU"}, {"DIR DETECT", "DETEKCE SMĚRU"}, {"CELLS", "ČLÁNKY"},
+    {"MOTOR CUR", "PROUD MOTORU"}, {"PAS MAGNETS", "MAGNETY PAS"}, {"PAS CADENCE", "KADENCE PAS"},
+    {"WHEEL CODE", "KÓD KOLA"}, {"CTRL TYPE", "TYP ŘJ"}, {"POWER RAMP", "RAMPA VÝKONU"},
+    {"MOTOR CHAR", "CHARAKT. MOT."}, {"NO MELODY", "BEZ MELODIE"},
+    /* errors */
+    {"OVERCURRENT", "NADPROUD"}, {"MOTOR PHASE", "FÁZE MOTORU"}, {"HALL SENSOR", "HALL SNÍMAČ"},
+    {"BRAKE", "BRZDA"}, {"MOTOR HOT", "MOTOR PŘEHŘÁTÝ"}, {"CTRL HOT", "ŘJ PŘEHŘÁTÁ"},
+    {"LOW VOLTAGE", "NÍZKÉ NAPĚTÍ"}, {"HIGH VOLTAGE", "VYSOKÉ NAPĚTÍ"}, {"MOTOR STALL", "MOTOR ZABLOK."},
+    {"TORQUE SENS", "SNÍMAČ MOMENTU"}, {"SPEED SENS", "SNÍMAČ RYCHL."}, {"NO COMMS", "BEZ KOMUNIKACE"},
+    {"SETTINGS REJ", "NASTAV. ODMÍTNUTO"}, {"CTRL ERROR", "CHYBA ŘJ"},
+};
+
+const char *tr_name(const char *en) {
+    if (g_set.lang) return en;
+    for (unsigned i = 0; i < sizeof N / sizeof N[0]; i++) if (!strcmp(N[i][0], en)) return N[i][1];
+    return en;
+}

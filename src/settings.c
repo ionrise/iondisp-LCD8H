@@ -1,5 +1,6 @@
 /*
  * Persistent storage in the last 2 KB of flash (1 KB erase pages, per the vendor FLM):
+ *   0x0801F000  error log (errlog.c), 0x0801F400 controller profile (ionlink)
  *   0x0801F800  settings page  - rewritten only when a setting changes
  *   0x0801FC00  odometer journal - 128 append-only entries {odo, ~odo};
  *               the page is erased only when full (~128 saves per erase).
@@ -22,6 +23,7 @@ static const settings_t defaults = {
     .c1 = 2, .c2 = 0, .c4 = 0, .c5 = 10, .c12 = 4, .c13 = 0, .c14 = 1,
     .cells = 13, .assist = 1, .brightness = 100, .units = 0,
     .proto = 0, .pas_levels = 5, .level_pct = {40, 55, 70, 85, 95}, .auto_off_min = 0,   /* 0 = stays on (development) */
+    .batt_ah = 14, .night_pct = 40, .lang = 0,
     .vbat_cal = 103550,  /* 50.6 V -> 2001 counts on PA5 */
     .odo_m = 0,
 };
@@ -89,6 +91,12 @@ void settings_reset_display(void) {
     uint32_t odo = g_set.odo_m;
     g_set = defaults;
     g_set.odo_m = odo;
+}
+
+void settings_program(uint32_t addr, const void *data, unsigned len) {
+    flash_unlock();
+    program(addr, data, len);
+    flash_lock();
 }
 
 void settings_store_page(uint32_t addr, const void *data, unsigned len) {

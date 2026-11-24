@@ -90,7 +90,17 @@ make EXTRA_CFLAGS=-DBOARD_PINS_VERIFIED
 make flash
 ```
 
-## Features
+## Features (display)
+
+- Three screens (short POWER): riding, trip statistics, motor & battery with a 60 s power graph
+- Anti-aliased Roboto text in 4 sizes, Czech and English (Basic menu: LANGUAGE)
+- Trip statistics: distance, ride time, average / maximum speed, energy (Wh), consumption (Wh/km)
+- Battery state of charge: start value from the resting voltage (Li-ion curve), then coulomb counting
+  with the controller's current; range = remaining energy / consumption, "--" until the first acceleration
+  is over, the speed has settled and 300 m have been ridden
+- Night mode (backlight dimmed while the light is on), error log (newest 16, with odometer)
+- `make uisim` renders every screen on the PC (build/ui_sheet.png); `make sim` / `make sim-kt` test the protocol
+
 
 - **IONRISE boot logo** (from ionrise.one, 400×194 1-bit RLE, 2 KB) with backlight fade-in
 - **72 MHz** from the internal oscillator through the PLL (vendor `SetSysClockTo72_HSI` sequence)

@@ -239,7 +239,7 @@ static void handle_resp(uint32_t now) {
     case ION_CMD_SET_READ: {
         if (len < 4 || p[0] != ION_OK || ion_get16(p + 1) != rw_off) { link_restart(now); return; }
         uint8_t n = (uint8_t)(len - 3);
-        if (chunk_r < CHUNK_READ) chunk_r = (uint8_t)(chunk_r + 8 > CHUNK_READ ? CHUNK_READ : chunk_r + 8);
+        if (chunk_r < CHUNK_READ) chunk_r = (uint8_t)(chunk_r + 8u > CHUNK_READ ? CHUNK_READ : chunk_r + 8u);
         if (check_only) {
             check_only = 0;
             if (!memcmp(p + 3, g_profile.data + rw_off, n)) {   /* same block as our profile */
@@ -261,7 +261,7 @@ static void handle_resp(uint32_t now) {
     case ION_CMD_SET_WRITE:
         if (len < 1 || p[0] != ION_OK) { rejected = 1; state = IL_RUN; return; }
         rw_off = (uint16_t)(rw_off + last_n);
-        if (chunk_w < CHUNK_WRITE) chunk_w = (uint8_t)(chunk_w + 8 > CHUNK_WRITE ? CHUNK_WRITE : chunk_w + 8);
+        if (chunk_w < CHUNK_WRITE) chunk_w = (uint8_t)(chunk_w + 8u > CHUNK_WRITE ? CHUNK_WRITE : chunk_w + 8u);
         if (next_diff()) { req_write(); return; }
         state = IL_APPLY;
         send(ION_CMD_SET_APPLY, &apply_mode, 1);

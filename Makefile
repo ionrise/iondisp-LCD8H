@@ -44,3 +44,10 @@ sim-kt: | build
 	$(HOSTCC) $(SIM_FLAGS) -DSIM_KT $(SIM_SRC) -o build/sim_kt.exe
 	./build/sim_kt.exe
 .PHONY: sim sim-kt
+# ---- screens rendered on the PC (real ui.c / menu.c / fonts) -> build/ui_*.png ----
+UISIM_SRC = sim/uisim.c src/ui.c src/menu.c src/font.c src/lang.c src/ride.c src/ion_desc.c
+uisim: | build
+	$(HOSTCC) -O1 -w -Iprotocol -Isrc $(UISIM_SRC) -o build/uisim.exe
+	./build/uisim.exe
+	python tools/ppm2png.py build
+.PHONY: uisim

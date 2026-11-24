@@ -1,0 +1,33 @@
+/*
+ * ride.h - ride computer: trip statistics, battery state of charge, range estimate.
+ */
+#ifndef RIDE_H
+#define RIDE_H
+#include <stdint.h>
+
+#define RIDE_NO_CURRENT  INT32_MIN
+
+typedef struct {
+    uint32_t dist_m;         /* trip distance */
+    uint32_t moving_s;       /* time with speed > 0 */
+    uint16_t max_x10;        /* km/h x10 */
+    uint16_t avg_x10;        /* moving average speed */
+    int32_t  wh_x10;         /* energy used on the trip, Wh x10 (regen subtracts) */
+    uint16_t whkm_x10;       /* consumption Wh/km x10 (0 = unknown) */
+    uint32_t mah_used;       /* charge drawn since power on */
+    uint8_t  soc;            /* battery state of charge 0..100 % */
+    uint8_t  soc_valid;
+    int16_t  range_km;       /* -1 = not known yet ("--") */
+    uint32_t vmin_mv;        /* lowest battery voltage under load this trip */
+    uint32_t vstart_mv;      /* resting voltage at power on */
+} ride_t;
+
+void ride_init(void);
+/* every ~100 ms: speed, battery voltage, battery current (mA, RIDE_NO_CURRENT if unknown),
+ * electrical power (W, used when the current is unknown) */
+void ride_update(uint32_t dt_ms, uint16_t speed_x10, uint32_t volt_mv, int32_t current_ma, int32_t power_w);
+void ride_reset_trip(void);
+const ride_t *ride_get(void);
+uint8_t ride_ocv_soc(uint32_t mv, uint8_t cells);   /* resting-voltage based % */
+
+#endif

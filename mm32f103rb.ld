@@ -1,7 +1,7 @@
-/* MM32F103RBT6: 128 KB flash (last 3 KB: controller profile, settings, odometer journal), 20 KB SRAM */
+/* MM32F103RBT6: 128 KB flash (last 4 KB: error log, controller profile, settings, odometer journal), 20 KB SRAM */
 ENTRY(Reset_Handler)
 MEMORY {
-    FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 125K
+    FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 124K
     RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 20K
 }
 _estack = ORIGIN(RAM) + LENGTH(RAM);
