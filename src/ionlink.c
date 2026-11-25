@@ -11,7 +11,7 @@
 #include <string.h>
 #include <stddef.h>
 
-#define PROFILE_MAGIC  0x494F4E50UL   /* "IONP" */
+#define PROFILE_MAGIC  0x494F4E51UL   /* "IONQ" (v2: with the synced id) */
 #define COMM_LOST_MS   700u           /* no valid telemetry this long -> E30 */
 #define TELEM_PERIOD   100u
 #define HELLO_PERIOD   300u
@@ -120,11 +120,22 @@ static void req_hello(void) {
 /* chunk sizes adapt to the line: halved after a failed attempt, grown after successes */
 static uint8_t chunk_r = CHUNK_READ, chunk_w = CHUNK_WRITE, last_n, check_only;
 
-/* where the block keeps its own integrity value (CRC-32 / checksum) */
+/* the part of the block that identifies its content: the EBiCS CRC-32, or the whole (32 byte) KT block */
 static uint8_t integrity(uint16_t *off, uint8_t *len) {
     if (c_layout == ION_LAYOUT_EBICS_V1 && c_size == 256) { *off = 252; *len = 4; return 1; }
-    if (c_layout == ION_LAYOUT_KT_V1 && c_size == 32)     { *off = 31;  *len = 1; return 1; }
+    if (c_layout == ION_LAYOUT_KT_V1 && c_size == 32)     { *off = 0;   *len = 32; return 1; }
     return 0;
+}
+
+/* content id of a block: its CRC-32 field (EBiCS) or a CRC-32 over it (KT, others) */
+static uint32_t blk_id(const uint8_t *b) {
+    if (c_layout == ION_LAYOUT_EBICS_V1 && c_size == 256) return ion_get32(b + 252);
+    return ion_crc32(b, c_size);
+}
+
+static uint8_t same_layout(void) {
+    return ionlink_profile_valid() && g_profile.family == c_family && g_profile.layout_id == c_layout &&
+           g_profile.layout_ver == c_layout_ver && g_profile.size == c_size;
 }
 
 static void req_read(void) {
@@ -174,13 +185,25 @@ static uint8_t choose_apply_mode(void) {
 }
 
 static void start_push_or_run(uint32_t now) {
-    if (import_req || !ionlink_profile_valid() || g_profile.family != c_family ||
-        g_profile.layout_id != c_layout || g_profile.layout_ver != c_layout_ver || g_profile.size != c_size) {
+    /* two-way sync. The controller runs either its OWN stored block (source flash / compiled) or one the
+     * display pushed (source display). If it runs its own block and that block is NEW (not the one seen
+     * last time, i.e. changed by the PC / phone app) while the display's profile is unchanged since the last
+     * agreement: take the controller's block over. Its own OLD block (power cycle of a controller that keeps
+     * the display's settings only in RAM) or a profile changed in the menu: push the profile. */
+    uint8_t own = (c_source == ION_SRC_FLASH || c_source == ION_SRC_COMPILED);
+    uint32_t cid = blk_id(ctrl_blk);
+    if (same_layout() && memcmp(g_profile.data, ctrl_blk, c_size) && own && cid != g_profile.base &&
+        blk_id(g_profile.data) == g_profile.synced)
+        import_req = 1;
+    if (own && same_layout() && g_profile.base != cid) { g_profile.base = cid; if (!import_req) profile_save(); }
+    if (import_req || !same_layout()) {
         /* first contact (or explicit import): take the controller's block as the profile */
         memset(&g_profile, 0, sizeof g_profile);
         g_profile.family = c_family; g_profile.layout_id = c_layout; g_profile.layout_ver = c_layout_ver;
         g_profile.size = c_size;
         memcpy(g_profile.data, ctrl_blk, c_size);
+        g_profile.synced = blk_id(g_profile.data);
+        if (c_source == ION_SRC_FLASH || c_source == ION_SRC_COMPILED) g_profile.base = g_profile.synced;
         profile_save();
         import_req = 0;
     }
@@ -228,9 +251,7 @@ static void handle_resp(uint32_t now) {
         state = IL_READ;
         {   /* known profile: read only the block's integrity value first */
             uint16_t ioff; uint8_t ilen;
-            check_only = !import_req && ionlink_profile_valid() && g_profile.family == c_family &&
-                         g_profile.layout_id == c_layout && g_profile.layout_ver == c_layout_ver &&
-                         g_profile.size == c_size && integrity(&ioff, &ilen);
+            check_only = !import_req && same_layout() && integrity(&ioff, &ilen);
             rw_off = check_only ? ioff : 0;
         }
         req_read();
@@ -244,11 +265,18 @@ static void handle_resp(uint32_t now) {
             check_only = 0;
             if (!memcmp(p + 3, g_profile.data + rw_off, n)) {   /* same block as our profile */
                 memcpy(ctrl_blk, g_profile.data, c_size);
+                uint32_t id = blk_id(g_profile.data);
+                uint8_t own = (c_source == ION_SRC_FLASH || c_source == ION_SRC_COMPILED);
+                if (g_profile.synced != id || (own && g_profile.base != id)) {
+                    g_profile.synced = id;
+                    if (own) g_profile.base = id;
+                    profile_save();
+                }
                 state = IL_RUN;
                 t_next = now;
                 return;
             }
-            rw_off = 0;                                       /* differs: read it all */
+            rw_off = 0;                                       /* differs: read it all, then decide */
             req_read();
             return;
         }
@@ -270,6 +298,8 @@ static void handle_resp(uint32_t now) {
     case ION_CMD_SET_APPLY:
         if (len < 1 || p[0] != ION_OK) { rejected = 1; state = IL_RUN; t_next = now; return; }
         rejected = 0;
+        g_profile.synced = blk_id(g_profile.data);           /* both sides agree on this block now */
+        profile_save();
         if (apply_mode & ION_APPLY_REBOOT) { link_restart(now + 700); return; }   /* controller restarts */
         memcpy(ctrl_blk, g_profile.data, c_size);
         state = IL_RUN;

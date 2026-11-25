@@ -278,6 +278,24 @@ int main(void) {
     CHECK(!memcmp(c_active, g_profile.data, BLK), "display pushed its profile again");
     CHECK(ionlink_comm_ok(), "link up");
 
+    /* 4b. settings changed on the controller by the PC / phone app (display profile unchanged) */
+    printf("\n[4b] controller block changed by the PC app, display profile unchanged\n");
+    {   uint8_t blk[BLK]; memcpy(blk, c_active, BLK);
+#ifdef SIM_KT
+        blk[19] = 255;                         /* speed limit 255 */
+#else
+        ion_put32(blk + 60, 45);               /* speed limit 45 km/h */
+#endif
+        blk_seal(blk);
+        memcpy(c_flash, blk, BLK); c_handoff_valid = 0;
+        int reb = c_reboots;
+        ctrl_boot();                           /* the app restarts the controller with its new block */
+        run(5000);
+        CHECK(!memcmp(g_profile.data, blk, BLK), "display took the controller's new settings over");
+        CHECK(!memcmp(c_active, blk, BLK) && c_reboots == reb, "controller keeps them (no push back, no reboot)");
+        CHECK(ionlink_comm_ok(), "link up");
+    }
+
     /* 5. controller refuses the block */
     printf("\n[5] controller rejects every block\n");
     c_reject_all = 1;

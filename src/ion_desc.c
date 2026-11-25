@@ -26,7 +26,7 @@ static const ion_desc_t ebics_v1[] = {
     MV ("FULL VOLT",   32, 200, 1000),
     MV ("VOLT RAMP",   36, 1, 50),
     BAR("BAR 1",       40), BAR("BAR 2", 44), BAR("BAR 3", 48), BAR("BAR 4", 52), BAR("BAR 5", 56),
-    {"SPEED LIM",   60, DT_I32, 0, 1, 1, 0, "km/h", 5, 999, 1, B, ROLE_SPEED_LIMIT},
+    {"SPEED LIM",   60, DT_I32, 0, 1, 1, 0, "km/h", 5, 100, 1, B, ROLE_SPEED_LIMIT},   /* Lishui validator: 1..100 */
     {"WHEEL",       64, DT_I32, 0, 1, 1, 0, "mm", 500, 3000, 5, B, ROLE_WHEEL_MM},
     NUM("GEAR RATIO",  68, 1, 500, 1, R),
     NUM("PAS PULSES",  72, 1, 64, 1, R),
@@ -89,7 +89,7 @@ static const ion_desc_t kt_v1[] = {
     KT("HALL OFFSET", 16, "",   0, 255, 0, 0),
     KT("FOC ANGLE",   17, "",   0, 255, 0, 0),
     KT("SINE ERPS",   18, "",   0, 255, 0, 0),
-    KT("SPEED LIM",   19, "km/h", 5, 99, B, ROLE_SPEED_LIMIT),
+    KT("SPEED LIM",   19, "km/h", 5, 255, B, ROLE_SPEED_LIMIT),   /* 255 = no limit */
     KT("WHEEL CODE",  20, "",   0, 31, 0, 0),
     KT("CTRL TYPE",   21, "",   1, 2, 0, 0),
     {"PHASE FACT",  22, DT_U8, 0, 1, 1, 1, "x", 10, 40, 1, R, 0},

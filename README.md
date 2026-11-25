@@ -131,6 +131,20 @@ The logo is generated with `python tools/mklogo.py assets/ionrise-logo-white.png
 - Meaning of controller byte B7 (flags) and the B9 temperature offset.
 - The minimal LCD init only uses MIPI DCS commands. Swap in the vendor sequence for correct gamma and colours.
 
+## Preparing a new (stock) LCD8H
+
+1. Wire SWDIO (pin 46 / PA13), SWCLK (pin 49 / PA14) and GND to the ST-Link; power the display, hold POWER.
+2. `python tools/catch_halt.py 60` and power-cycle the display a few times while it runs: it catches the chip in
+   the short window after power-up (the stock firmware turns SWD off), halts it, clears the MindMotion
+   protection page, writes the factory option bytes back (RDP A5) and mass-erases the flash.
+3. Power-cycle once (the cleared protection only takes effect then), keep POWER held, run `make flash`.
+4. If the chip ever shows read protection (OBR bit 1 set, reads return 0, CPU lockup with a debugger):
+   `python tools/restore_options.py`, power-cycle, `make flash`.
+
+**Never chip-erase with the MindMotion flash algorithm** (pyOCD `erase`): on some chips it also erases the option
+bytes, which turns read protection on at the next reset. `tools/pyocd_flash.txt` only erases the pages it writes,
+which also keeps the settings, odometer and error log.
+
 ## Flashing notes (learned on real hardware, 2026-11-23)
 
 - **Use pyOCD with MindMotion's pack (`mm32f103rbt`).** OpenOCD's `stm32f1x` driver rejects the chip,

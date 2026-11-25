@@ -7,7 +7,6 @@ sleep 100
 write32 0x40003000 0xAAAA
 write32 0x40021004 0x00000000
 sleep 10
-erase
 load build/lcd8h.bin 0x08000000
 compare 0x08000000 build/lcd8h.bin
 reset
