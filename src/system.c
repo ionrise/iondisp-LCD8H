@@ -6,7 +6,7 @@ volatile uint32_t g_ms;
 void SysTick_Handler(void) { g_ms++; }
 
 void systick_init(void) {
-    SysTick->LOAD = F_CPU / 1000u - 1u;
+    SysTick->LOAD = g_hclk / 1000u - 1u;
     SysTick->VAL = 0;
     SysTick->CTRL = 7; /* core clock, interrupt, enable */
 }
@@ -18,6 +18,6 @@ void delay_ms(uint32_t ms) {
 
 void delay_us(uint32_t us) {
     /* rough busy loop, ~4 cycles per iteration */
-    volatile uint32_t n = us * (F_CPU / 4000000u) + 1u;
+    volatile uint32_t n = us * (g_hclk / 4000000u) + 1u;
     while (n--) {}
 }

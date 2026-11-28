@@ -6,7 +6,7 @@
 #include "settings.h"
 #include <string.h>
 
-#define LOG_ADDR   0x0801F000UL
+#define LOG_ADDR   store_addr(STORE_ERRLOG)
 #define LOG_SLOTS  128u
 
 typedef struct { uint8_t code, mark; uint16_t seq; uint32_t odo_m; } entry_t;

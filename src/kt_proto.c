@@ -7,12 +7,28 @@
 #include "board.h"
 #include "system.h"
 #include "ionlink.h"
+#include "bafang.h"
 
 volatile kt_rx_t g_kt_rx;
 volatile uint8_t g_uart_ion;     /* 1 = bytes go to the IONRISE receiver, 0 = KT protocol */
+volatile uint8_t g_uart_bafang;  /* 1 = bytes go to the Bafang receiver */
 
 static uint8_t rx_buf[12];
 static uint8_t rx_pos;
+
+static void set_baud(uint32_t baud) {
+    if (chip_is_at32()) {
+        USART_TypeDef *u = (USART_TypeDef *)KT_UART;
+        uint32_t pclk = (KT_UART == UART1) ? F_CPU : F_CPU / 2u;    /* APB2 = 72 MHz, APB1 = 36 MHz */
+        u->BRR = (pclk + baud / 2u) / baud;
+        return;
+    }
+    uint32_t div16 = (F_CPU + baud / 2u) / baud;  /* = 16 * divider, rounded */
+    KT_UART->BRR = div16 / 16u;
+    KT_UART->FRA = div16 % 16u;
+}
+
+void uart_baud(uint32_t baud) { set_baud(baud); }
 
 void kt_init(void) {
     if (KT_UART == UART1) RCC->APB2ENR |= RCC_APB2_UART1;
@@ -22,10 +38,18 @@ void kt_init(void) {
     pin_mode(PIN_KT_RX, GPIO_IN_PULL);
     pin_set(PIN_KT_RX);                           /* pull-up on idle line */
 
-    /* PCLK = F_CPU (no APB division at reset). baud = PCLK / (16 * (BRR + FRA/16)) */
-    uint32_t div16 = (F_CPU + 4800u) / 9600u;    /* = 16 * divider, rounded */
-    KT_UART->BRR = div16 / 16u;
-    KT_UART->FRA = div16 % 16u;
+    if (chip_is_at32()) {                         /* STM32F1-style USART (see mm32f103.h) */
+        USART_TypeDef *u = (USART_TypeDef *)KT_UART;
+        set_baud(9600);
+        u->CR2 = 0;
+        u->CR3 = 0;
+        u->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
+        nvic_enable(KT_UART_IRQn);
+        return;
+    }
+
+    /* PCLK = 72 MHz. baud = PCLK / (16 * (BRR + FRA/16)) */
+    set_baud(9600);
     KT_UART->CCR = UART_CCR_CHAR8;                /* 8 data, no parity, 1 stop */
     KT_UART->IER = UART_INT_RX;
     KT_UART->GCR = UART_GCR_EN | UART_GCR_RXEN | UART_GCR_TXEN;
@@ -46,23 +70,42 @@ static void parse_frame(const uint8_t *b) {
     g_kt_rx.frames_ok++;
 }
 
+static void rx_char(uint8_t c) {
+    if (g_uart_ion) { ionlink_rx_byte(c); return; }
+    if (g_uart_bafang) { bafang_rx_byte(c); return; }
+    if (rx_pos == 0 && c != 0x41) return;         /* hunt for header */
+    rx_buf[rx_pos++] = c;
+    if (rx_pos == 12) { parse_frame(rx_buf); rx_pos = 0; }
+}
+
 void KT_UART_IRQHandler(void) {
-    while (KT_UART->CSR & UART_CSR_RXAVL) {
-        uint8_t c = (uint8_t)KT_UART->RDR;
-        if (g_uart_ion) { ionlink_rx_byte(c); continue; }
-        if (rx_pos == 0 && c != 0x41) continue;   /* hunt for header */
-        rx_buf[rx_pos++] = c;
-        if (rx_pos == 12) { parse_frame(rx_buf); rx_pos = 0; }
+    if (chip_is_at32()) {
+        USART_TypeDef *u = (USART_TypeDef *)KT_UART;
+        while (u->SR & (USART_SR_RXNE | USART_SR_ORE)) rx_char((uint8_t)u->DR);   /* SR then DR clears ORE */
+        return;
     }
+    while (KT_UART->CSR & UART_CSR_RXAVL) rx_char((uint8_t)KT_UART->RDR);
     KT_UART->ICR = UART_INT_RX;
 }
 
 static void tx_byte(uint8_t c) {
+    if (chip_is_at32()) {
+        USART_TypeDef *u = (USART_TypeDef *)KT_UART;
+        while (!(u->SR & USART_SR_TXE)) {}
+        u->DR = c;
+        return;
+    }
     while (KT_UART->CSR & UART_CSR_TXFULL) {}
     KT_UART->TDR = c;
 }
 
 void uart_send(const uint8_t *p, uint8_t n) { while (n--) tx_byte(*p++); }
+
+int uart_tx_free(void) {
+    if (chip_is_at32()) return (((USART_TypeDef *)KT_UART)->SR & USART_SR_TXE) != 0;
+    return !(KT_UART->CSR & UART_CSR_TXFULL);
+}
+void uart_put(uint8_t c) { tx_byte(c); }
 
 void kt_send(const kt_tx_t *t) {
     uint8_t b[13];

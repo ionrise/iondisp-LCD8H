@@ -119,6 +119,28 @@ typedef struct {
 #define DBG_CR        (*(__IO uint32_t *)0x40007084UL)
 #define DBG_IWDG_STOP (1u << 8)
 
+/* ---------------- Second MCU found in KT-LCD8H displays ----------------
+ * Some LCD8H boards carry a Cortex-M4 with 256 KB flash (DBG IDCODE 0x70030240, probably Artery
+ * AT32F403) instead of the MM32F103. GPIO, TIM, IWDG, FLASH and SysTick are the same; RCC PLL,
+ * UART and ADC use the STM32F1 layout. Detected at run time from the CPUID part number. */
+#define SCB_CPUID (*(__IO uint32_t *)0xE000ED00UL)
+static inline int chip_is_at32(void) { return ((SCB_CPUID >> 4) & 0xFFFu) == 0xC24u; }
+
+typedef struct { __IO uint32_t SR, DR, BRR, CR1, CR2, CR3, GTPR; } USART_TypeDef;
+#define USART_SR_ORE    (1u << 3)
+#define USART_SR_RXNE   (1u << 5)
+#define USART_SR_TXE    (1u << 7)
+#define USART_CR1_RE    (1u << 2)
+#define USART_CR1_TE    (1u << 3)
+#define USART_CR1_RXNEIE (1u << 5)
+#define USART_CR1_UE    (1u << 13)
+
+typedef struct {
+    __IO uint32_t SR, CR1, CR2, SMPR1, SMPR2, JOFR[4], HTR, LTR, SQR1, SQR2, SQR3, JSQR, JDR[4], DR;
+} ADCF1_TypeDef;
+#define ADCF1 ((ADCF1_TypeDef *)0x40012400UL)
+#define DBGMCU_CR (*(__IO uint32_t *)0xE0042004UL)
+
 /* ---------------- IWDG ---------------- */
 typedef struct { __IO uint32_t KR, PR, RLR, SR; } IWDG_TypeDef;
 #define IWDG ((IWDG_TypeDef *)0x40003000UL)

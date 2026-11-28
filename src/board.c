@@ -1,10 +1,36 @@
 #include "board.h"
 
-/* 72 MHz from the internal oscillator, as in MindMotion's SetSysClockTo72_HSI():
- * PLL factor 6, AHB = APB2 = 72 MHz, APB1 = 36 MHz, flash 2 wait states + prefetch. */
+uint32_t g_hclk = 8000000UL;     /* core clock, set by clock_init() */
+
+/* MM32F103: 72 MHz from the internal oscillator, as in MindMotion's SetSysClockTo72_HSI():
+ * PLL factor 6, AHB = APB2 = 72 MHz, APB1 = 36 MHz, flash 2 wait states + prefetch.
+ * AT32F415: 144 MHz core, peripherals as on the MM32 (see below). */
 static void clock_init(void) {
     RCC->CR |= 1u;                              /* HSION */
     while (!(RCC->CR & 2u)) {}                  /* HSIRDY */
+    if (chip_is_at32()) {
+        /* AT32F415: STM32F1-style PLL, HSI/2 x36 = 144 MHz (PLLMULT = 0x23: low bits 18-21 = 3,
+         * high bits 29-30 = 2; x18 = 0x11 was measured to give exactly 72 MHz), PLLRANGE (bit 31)
+         * for > 72 MHz. APB2 = /2 = 72 MHz and APB1 = /4 = 36 MHz: every peripheral clock (UART baud,
+         * TIM3 PWM, ADC /6 = 12 MHz) stays as it was at 72 MHz, only the core runs twice as fast. */
+        RCC->CFGR = (5u << 8) | (4u << 11) | (2u << 14);         /* SW = HSI, APB1 /4, APB2 /2, ADC /6 */
+        RCC->CR &= ~(1u << 24);                 /* PLL off */
+        RCC->CFGR = (5u << 8) | (4u << 11) | (2u << 14) | (3u << 18) | (2u << 29) | (1u << 31);
+        /* Flash wait cycles BEFORE the switch: too few and this chip reads zeros from flash
+         * (the CPU then runs into a wall of NOPs and hangs, and debugger reads show zeros too).
+         * 4 = up to 150 MHz. */
+        FLASH->ACR = (FLASH->ACR & ~7u) | 4u;
+        RCC->CR |= 1u << 24;
+        while (!(RCC->CR & (1u << 25))) {}
+        /* step the core clock up in two halves (AHB /2 first), as the vendor's "auto step" does */
+        RCC->CFGR |= 8u << 4;                   /* HPRE = /2 */
+        RCC->CFGR |= 2u;                        /* SW = PLL */
+        while (((RCC->CFGR >> 2) & 3u) != 2u) {}
+        for (volatile int i = 0; i < 200; i++) {}
+        RCC->CFGR &= ~(0xFu << 4);              /* HPRE = /1: 144 MHz */
+        g_hclk = 144000000UL;
+        return;
+    }
     RCC->CFGR = 4u << 8;                        /* PPRE1 = /2 */
     RCC->CFGR &= ~(1u << 16);                   /* PLLSRC = HSI */
     RCC->CR &= ~(1u << 24);                     /* PLL off */
@@ -14,6 +40,7 @@ static void clock_init(void) {
     while (!(RCC->CR & (1u << 25))) {}          /* PLLRDY */
     RCC->CFGR = (RCC->CFGR & ~3u) | 2u;         /* SW = PLL */
     while (((RCC->CFGR >> 2) & 3u) != 2u) {}
+    g_hclk = 72000000UL;
 }
 
 /* Backlight: PA8 switches the driver's supply (slow, RC delayed, on/off only); PA7 is the
@@ -41,7 +68,8 @@ void board_backlight(uint8_t pct) {
 
 void wdt_init(void) {
     RCC->APB1ENR |= 1u << 28;      /* PWR clock: DBG_CR lives in the PWR block on MM32 */
-    DBG_CR |= DBG_IWDG_STOP;       /* freeze the watchdog while a debugger halts the core */
+    if (chip_is_at32()) DBGMCU_CR |= DBG_IWDG_STOP;   /* same bit 8, STM32 location */
+    else DBG_CR |= DBG_IWDG_STOP;  /* freeze the watchdog while a debugger halts the core */
     RCC->CSR |= 1u;                /* LSION: the watchdog's clock */
     for (uint32_t t = 0; !(RCC->CSR & 2u) && t < 1000000u; t++) {}   /* LSIRDY */
     IWDG->KR = 0x5555;

@@ -11,6 +11,9 @@
  * Buttons: UP / DOWN       move to the previous / next line (the cursor stays in the middle)
  *          POWER click     select: run an action, or edit a value (UP / DOWN change it,
  *                          hold = 10 steps, POWER click = done; the line shows a yellow bar)
+ *                          Speed limits, wheel size, battery Ah and walk speed are set digit by digit
+ *                          on a screen of their own: lowest digit first, POWER = next digit.
+ * Settings the connected controller / protocol does not have are not listed.
  *          UP + DOWN hold  switch between Basic and Advanced
  *          POWER hold      save and exit
  * Opened with UP + DOWN held during the first 7 s after power on (main.c).
@@ -26,14 +29,17 @@
 #include "errlog.h"
 #include "ionlink.h"
 #include "ionproto.h"
+#include "ui.h"
+#include "system.h"
 #include <stdio.h>
 #include <string.h>
 
 volatile uint8_t menu_trip_reset;
+uint8_t g_torque_seen;          /* set by main.c when the controller reports a torque sensor */
 
 enum { K_DISP, K_CTRL, K_ROLE, K_LEVEL, K_ACT, K_INFO, K_LOG };
 enum { A_IMPORT, A_HALL, A_REBOOT, A_CLEAR, A_TRIP, A_DISP_RESET, A_CLEAR_LOG, A_HEADER, A_LOGHDR };
-enum { V_NUM, V_UNITS, V_PROTO, V_AUTOOFF, V_LANG };
+enum { V_NUM, V_UNITS, V_PROTO, V_AUTOOFF, V_LANG, V_DIGITS, V_DIG1 };   /* V_DIG1: digits, 1 decimal */
 
 typedef struct { const char *name; void *ptr; uint8_t size; int32_t min, max, step; const char *unit; uint8_t view; } disp_t;
 
@@ -42,11 +48,11 @@ static const disp_t D[] = {
     /* 1 */ {"BRIGHTNESS", &g_set.brightness,    1, 10, 100, 10, "%", V_NUM},
     /* 2 */ {"UNITS",      &g_set.units,         1, 0, 1, 1, "", V_UNITS},
     /* 3 */ {"AUTO OFF",   &g_set.auto_off_min,  1, 0, 30, 1, "min", V_AUTOOFF},
-    /* 4 */ {"PROTOCOL",   &g_set.proto,         1, 0, 2, 1, "", V_PROTO},
+    /* 4 */ {"PROTOCOL",   &g_set.proto,         1, 0, 3, 1, "", V_PROTO},
     /* 5 */ {"BATT CELLS", &g_set.cells,         1, 7, 24, 1, "S", V_NUM},
     /* 6 */ {"VBAT CAL",   &g_set.vbat_cal,      4, 10000, 200000, 50, "", V_NUM},
-    /* 7 */ {"KT MAX KMH", &g_set.max_speed,     1, 10, 60, 1, "km/h", V_NUM},
-    /* 8 */ {"KT WHEEL MM",&g_set.wheel_circ_mm, 2, 500, 3000, 5, "mm", V_NUM},
+    /* 7 */ {"SPEED LIM",  &g_set.max_speed,     1, 10, 73, 1, "km/h", V_DIGITS},   /* KT, Bafang */
+    /* 8 */ {"WHEEL",      &g_set.wheel_circ_mm, 2, 500, 3000, 1, "mm", V_DIGITS},
     /* 9 */ {"KT WHEEL CD",&g_set.wheel_code,    1, 0, 31, 1, "", V_NUM},
     /*10 */ {"KT P1", &g_set.p1, 1, 0, 255, 1, "", V_NUM}, {"KT P2", &g_set.p2, 1, 0, 7, 1, "", V_NUM},
     /*12 */ {"KT P3", &g_set.p3, 1, 0, 1, 1, "", V_NUM},   {"KT P4", &g_set.p4, 1, 0, 1, 1, "", V_NUM},
@@ -56,8 +62,10 @@ static const disp_t D[] = {
     /*19 */ {"KT C12", &g_set.c12, 1, 0, 7, 1, "", V_NUM}, {"KT C13", &g_set.c13, 1, 0, 5, 1, "", V_NUM},
     /*21 */ {"KT C14", &g_set.c14, 1, 1, 3, 1, "", V_NUM},
     /*22 */ {"NIGHT BRIGHT", &g_set.night_pct,   1, 10, 100, 10, "%", V_NUM},
-    /*23 */ {"BATT AH",    &g_set.batt_ah,       1, 1, 60, 1, "Ah", V_NUM},
+    /*23 */ {"BATT AH",    &g_set.batt_ah_x10,   2, 10, 999, 1, "Ah", V_DIG1},
     /*24 */ {"LANGUAGE",   &g_set.lang,          1, 0, 1, 1, "", V_LANG},
+    /*25 */ {"WALK SPEED", &g_set.walk_kmh_x10,  1, 5, 60, 1, "km/h", V_DIG1},
+    /*26 */ {"TORQUE GAIN",&g_set.ts_gain,       2, 0, 500, 1, "mNm", V_NUM},
 };
 #define D_KT_FIRST 7
 #define D_KT_LAST  21
@@ -70,6 +78,11 @@ static const char *const role_name[] = {"", "SPEED LIM", "WHEEL", "BATT CUR", "P
 typedef struct { uint8_t kind, idx; } entry_t;
 static entry_t E[170];
 static uint8_t n_entries, sel, page_adv, ctrl_dirty, disp_dirty, editing, wait_release;
+static uint8_t hall_confirm;
+/* digit editor */
+static uint8_t dig_on, dig_n, dig_dec, dig_pos;
+static int32_t dig_val, dig_min, dig_max;
+static const char *dig_unit, *dig_title;
 static uint16_t both_ms;
 static char drawn[8][80];               /* what each row shows, redraw only on change */
 
@@ -92,7 +105,9 @@ static void build(void) {
     n_entries = 0;
     if (!page_adv) {
         add(K_DISP, 0);
-        for (uint8_t r = ROLE_SPEED_LIMIT; r <= ROLE_LEGAL; r++) add(K_ROLE, r);
+        for (uint8_t r = ROLE_SPEED_LIMIT; r <= ROLE_WALK_CURRENT; r++) if (role_desc(r)) add(K_ROLE, r);
+        if (g_set.proto == PROTO_KT || g_set.proto == PROTO_BAFANG) { add(K_DISP, 7); add(K_DISP, 8); }
+        add(K_DISP, 25);
         add(K_DISP, 1);
         add(K_DISP, 22);
         add(K_DISP, 2);
@@ -109,7 +124,8 @@ static void build(void) {
     add(K_DISP, 4);
     for (uint8_t i = 0; i < g_set.pas_levels && i < 9; i++) add(K_LEVEL, i);
     add(K_DISP, 6);
-    const ion_layout_t *L = ionlink_layout();
+    if (g_torque_seen) add(K_DISP, 26);
+    const ion_layout_t *L = g_set.proto == PROTO_KT || g_set.proto == PROTO_BAFANG ? 0 : ionlink_layout();
     if (L) {
         add(K_ACT, A_HEADER);
         for (uint8_t i = 0; i < L->count; i++) add(K_CTRL, i);
@@ -118,7 +134,7 @@ static void build(void) {
         add(K_ACT, A_CLEAR);
         add(K_ACT, A_REBOOT);
     }
-    if (g_set.proto == 2) for (uint8_t i = D_KT_FIRST; i <= D_KT_LAST; i++) add(K_DISP, i);
+    if (g_set.proto == PROTO_KT) for (uint8_t i = D_KT_FIRST + 2; i <= D_KT_LAST; i++) add(K_DISP, i);
     add(K_ACT, A_LOGHDR);
     if (errlog_count()) for (uint8_t i = 0; i < errlog_count(); i++) add(K_LOG, i);
     else add(K_LOG, 255);
@@ -166,7 +182,10 @@ static void line_text(const entry_t *e, char *name, char *val) {
         int32_t v = disp_get(d);
         strcpy(name, tr_name(d->name));
         if (d->view == V_UNITS) strcpy(val, v ? "mph" : "km/h");
-        else if (d->view == V_PROTO) strcpy(val, v == 0 ? tr(S_AUTO) : v == 1 ? "IONRISE" : "KT");
+        else if (d->view == V_PROTO) strcpy(val, v == 0 ? tr(S_AUTO) : v == 1 ? "IONRISE" : v == 2 ? "KT" : "BAFANG");
+        else if (d->view == V_DIG1) {
+            snprintf(val, 24, "%ld%c%ld %s", (long)(v / 10), g_set.lang ? '.' : ',', (long)(v % 10), d->unit);
+        }
         else if (d->view == V_AUTOOFF && v == 0) strcpy(val, tr(S_NEVER));
         else if (d->view == V_LANG) strcpy(val, v ? "English" : "Čeština");
         else snprintf(val, 24, "%ld %s", (long)v, d->unit);
@@ -295,10 +314,140 @@ static void change(int dir, uint8_t big) {
     }
 }
 
+/* ---------------- full-screen editors ---------------- */
+#define C_LBL  RGB565(150, 150, 150)
+#define C_BOX  RGB565(55, 55, 55)
+#define C_BOXI RGB565(0, 40, 55)
+
+static void list_redraw(void) {
+    lcd_clear(C_BLACK);
+    memset(drawn, 0, sizeof drawn);
+    lcd_fill_rect(0, 44, LCD_WIDTH, 2, RGB565(40, 40, 40));
+    draw();
+}
+
+static void tri(int cx, int y, int up, uint16_t c) {            /* 24 x 14 arrow */
+    for (int i = 0; i < 14; i++) {
+        int w = up ? (i * 12 / 13) : ((13 - i) * 12 / 13);
+        lcd_fill_rect(cx - w, y + i, 2 * w + 1, 1, c);
+    }
+}
+
+static void keys_hint(int y, int last) {
+    icon_draw(20, y, IC_KEY_UP, C_LBL, C_BLACK); icon_draw(54, y, IC_KEY_DN, C_LBL, C_BLACK);
+    font_draw_box(90, y + 22 - font_s.ascent, 80, tr(S_CHANGE), &font_s, C_LBL, C_BLACK, 0);
+    icon_draw(176, y, IC_KEY_PW, C_LBL, C_BLACK);
+    font_draw_box(212, y + 22 - font_s.ascent, 128, tr(last ? S_DONE : S_NEXT_DIGIT), &font_s, C_LBL, C_BLACK, 0);
+    icon_draw(342, y, IC_KEY_PW, C_LBL, C_BLACK);
+    font_draw_box(378, y + 22 - font_s.ascent, 100, tr(S_HOLD_SAVE), &font_s, C_LBL, C_BLACK, 0);
+}
+
+static int32_t pow10i(int n) { int32_t p = 1; while (n-- > 0) p *= 10; return p; }
+static int dig_get(int pos) { return (int)(dig_val / pow10i(pos) % 10); }
+
+static void dig_draw(int full) {
+    if (full) {
+        lcd_clear(C_BLACK);
+        font_draw_box(0, 40 - font_m.ascent, LCD_WIDTH, tr_name(dig_title), &font_m, C_LBL, C_BLACK, 2);
+    }
+    const int bw = 82, gap = 14, dp = dig_dec ? 18 : 0;
+    int tot = dig_n * bw + (dig_n - 1) * gap + dp, x = 240 - tot / 2 - 30;
+    char ch[3];
+    for (int i = dig_n - 1; i >= 0; i--) {                     /* left = highest digit */
+        int on = i == dig_pos;
+        ui_rrect(x, 82, bw, 120, 12, on ? C_CYAN : C_BOX);
+        ui_rrect(x + 3, 85, bw - 6, 114, 10, on ? C_BOXI : C_BLACK);
+        ch[0] = (char)('0' + dig_get(i)); ch[1] = 0;
+        int cw = font_width(ch, &font_sp3);
+        font_draw(x + (bw - cw) / 2, 107, ch, &font_sp3, on ? C_WHITE : C_LBL, on ? C_BOXI : C_BLACK);
+        lcd_fill_rect(x + bw / 2 - 13, 60, 27, 14, C_BLACK);
+        lcd_fill_rect(x + bw / 2 - 13, 212, 27, 14, C_BLACK);
+        if (on) { tri(x + bw / 2, 60, 1, C_CYAN); tri(x + bw / 2, 212, 0, C_CYAN); }
+        x += bw + gap;
+        if (dig_dec && i == dig_dec) {
+            ch[0] = g_set.lang ? '.' : ','; ch[1] = 0;
+            font_draw(x - 6, 177 - font_dec.ascent, ch, &font_dec, C_WHITE, C_BLACK);
+            x += dp;
+        }
+    }
+    if (full) font_draw(x + 6, 176 - font_m.ascent, dig_unit, &font_m, C_LBL, C_BLACK);
+    /* which digit: dots + name */
+    static const uint8_t names[] = {S_D_UNITS, S_D_TENS, S_D_HUNDREDS, S_D_THOUSANDS};
+    for (int i = 0; i < dig_n; i++) {
+        int cx = 240 - (dig_n - 1) * 22 + (dig_n - 1 - i) * 44;
+        lcd_fill_rect(cx - 4, 244, 9, 9, C_BLACK);
+        icon_draw(cx - (i == dig_pos ? 3 : 2), 248 - (i == dig_pos ? 3 : 2), i == dig_pos ? IC_DOT_ON : IC_DOT,
+                  i == dig_pos ? C_CYAN : C_BOX, C_BLACK);
+    }
+    int nm = dig_pos - dig_dec;
+    font_draw_box(100, 272 - font_s.ascent, 280, tr(nm < 0 ? S_D_TENTHS : names[nm > 3 ? 3 : nm]), &font_s, C_CYAN, C_BLACK, 2);
+    keys_hint(286, dig_pos == dig_n - 1);
+}
+
+static int digits_of(int32_t v) { int n = 1; while (v >= 10) { v /= 10; n++; } return n; }
+
+/* open the digit editor for the selected entry (returns 0 if it isn't a digit setting) */
+static int dig_start(void) {
+    entry_t *e = &E[sel];
+    if (e->kind == K_DISP && (D[e->idx].view == V_DIGITS || D[e->idx].view == V_DIG1)) {
+        const disp_t *d = &D[e->idx];
+        dig_val = disp_get(d); dig_min = d->min; dig_max = d->max;
+        dig_dec = d->view == V_DIG1; dig_unit = d->unit;
+        dig_title = d->ptr == &g_set.batt_ah_x10 ? "BATTERY CAP" : d->ptr == &g_set.max_speed ? "SPEED LIMIT" :
+                    d->ptr == &g_set.wheel_circ_mm ? "WHEEL CIRC" : d->name;
+    } else if (e->kind == K_ROLE && (e->idx == ROLE_SPEED_LIMIT || e->idx == ROLE_WHEEL_MM)) {
+        const ion_desc_t *d = role_desc(e->idx);
+        if (!d || d->dec) return 0;
+        dig_val = ion_desc_get(d, g_profile.data); dig_min = d->min; dig_max = d->max;
+        dig_dec = 0; dig_unit = d->unit;
+        dig_title = e->idx == ROLE_SPEED_LIMIT ? "SPEED LIMIT" : "WHEEL CIRC";
+    } else return 0;
+    if (dig_val < 0) dig_val = 0;
+    dig_n = (uint8_t)digits_of(dig_max);
+    dig_pos = 0;
+    dig_on = 1;
+    dig_draw(1);
+    return 1;
+}
+
+static void dig_apply(void) {
+    int32_t v = dig_val < dig_min ? dig_min : dig_val > dig_max ? dig_max : dig_val;
+    entry_t *e = &E[sel];
+    if (e->kind == K_DISP) { disp_put(&D[e->idx], v); disp_dirty = 1; }
+    else { const ion_desc_t *d = role_desc(e->idx); if (d) { ion_desc_set(d, g_profile.data, v); ctrl_dirty = 1; } }
+    dig_on = 0;
+}
+
+static void dig_change(int dir) {
+    int32_t p = pow10i(dig_pos), cur = dig_get(dig_pos), base = dig_val - cur * p;
+    int d = (int)cur;
+    for (int t = 0; t < 10; t++) {                              /* next digit that keeps the value <= max */
+        d = (d + dir + 10) % 10;
+        if (base + d * p <= dig_max) break;
+    }
+    dig_val = base + d * p;
+    dig_draw(0);
+}
+
+static void hall_draw(void) {
+    lcd_clear(C_BLACK);
+    icon_draw(26, 18, IC_WARN_BIG, C_YELLOW, C_BLACK);
+    font_draw(84, 56 - font_m.ascent, tr(S_HALL_TITLE), &font_m, C_YELLOW, C_BLACK);
+    icon_draw(20, 78, IC_BIKE, C_LBL, C_BLACK);
+    font_draw(296, 120 - font_m.ascent, tr(S_HALL_1), &font_m, C_WHITE, C_BLACK);
+    font_draw(296, 150 - font_m.ascent, tr(S_HALL_2), &font_m, C_WHITE, C_BLACK);
+    font_draw(296, 180 - font_m.ascent, tr(S_HALL_3), &font_m, C_WHITE, C_BLACK);
+    font_draw(296, 212 - font_s.ascent, tr(S_HALL_4), &font_s, C_LBL, C_BLACK);
+    icon_draw(20, 272, IC_KEY_PW, C_GREEN, C_BLACK);
+    font_draw(58, 292 - font_s.ascent, tr(S_START), &font_s, C_GREEN, C_BLACK);
+    icon_draw(186, 272, IC_KEY_DN, C_LBL, C_BLACK);
+    font_draw(224, 292 - font_s.ascent, tr(S_BACK), &font_s, C_LBL, C_BLACK);
+}
+
 static void run_action(uint8_t a) {
     switch (a) {
     case A_IMPORT:     ionlink_import(); break;
-    case A_HALL:       ionlink_action(ION_ACT_HALL_DETECT); break;
+    case A_HALL:       hall_confirm = 1; hall_draw(); break;     /* wheel must be lifted: confirm first */
     case A_CLEAR:      ionlink_action(ION_ACT_CLEAR_ERRORS); break;
     case A_REBOOT:     ionlink_action(ION_ACT_REBOOT); break;
     case A_TRIP:       menu_trip_reset = 1; break;
@@ -315,6 +464,25 @@ static void move(int dir) {
 
 uint8_t menu_handle(uint32_t dt) {
     int up = buttons_held(BTN_UP), dn = buttons_held(BTN_DOWN);
+
+    if (hall_confirm) {
+        uint8_t ep = buttons_event(BTN_POWER), ed = buttons_event(BTN_DOWN);
+        (void)buttons_event(BTN_UP);
+        if (ep == EV_CLICK) { ionlink_action(ION_ACT_HALL_DETECT); hall_confirm = 0; list_redraw(); }
+        else if (ed == EV_CLICK || ep == EV_LONG) { hall_confirm = 0; list_redraw(); }
+        return 1;
+    }
+    if (dig_on) {
+        uint8_t ep = buttons_event(BTN_POWER), eu = buttons_event(BTN_UP), ed = buttons_event(BTN_DOWN);
+        if (ep == EV_LONG) { dig_apply(); save_all(); return 0; }
+        if (eu) dig_change(+1);
+        if (ed) dig_change(-1);
+        if (ep == EV_CLICK) {
+            if (++dig_pos >= dig_n) { dig_apply(); list_redraw(); }
+            else dig_draw(0);
+        }
+        return 1;
+    }
 
     /* UP + DOWN held: switch Basic <-> Advanced (not while editing) */
     if (wait_release) {
@@ -343,9 +511,10 @@ uint8_t menu_handle(uint32_t dt) {
         if (ed == EV_CLICK) move(+1);              /* DOWN = next line */
         if (ep == EV_CLICK) {
             if (E[sel].kind == K_ACT) run_action(E[sel].idx);
+            else if (dig_start()) {}
             else if (E[sel].kind != K_ROLE || role_desc(E[sel].idx)) editing = 1;
         }
     }
-    draw();
+    if (!hall_confirm && !dig_on) draw();
     return 1;
 }

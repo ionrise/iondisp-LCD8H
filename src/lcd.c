@@ -89,6 +89,38 @@ static void lcd_init_sequence(void) {
     pin_set(PIN_LCD_CS);
 }
 
+/* ILI9488 init (found on a second KT-LCD8H, ID4 = 0x9488; same 16-bit bus and pins as the ST7796 one).
+ * Common sequence (power, VCOM, gamma) from the usual Arduino / TFT libraries, 16 bit/pixel on the
+ * parallel bus. */
+static void lcd_init_ili9488(void) {
+    static const uint8_t gp[] = {0x00, 0x03, 0x09, 0x08, 0x16, 0x0A, 0x3F, 0x78, 0x4C, 0x09, 0x0A, 0x08, 0x16, 0x1A, 0x0F};
+    static const uint8_t gn[] = {0x00, 0x16, 0x19, 0x03, 0x0F, 0x05, 0x32, 0x45, 0x46, 0x04, 0x0E, 0x0D, 0x35, 0x37, 0x0F};
+    static const uint8_t c0[] = {0x17, 0x15};
+    static const uint8_t c5[] = {0x00, 0x12, 0x80};
+    static const uint8_t b6[] = {0x02, 0x02, 0x3B};
+    static const uint8_t f7[] = {0xA9, 0x51, 0x2C, 0x82};
+    uint8_t v;
+    pin_clr(PIN_LCD_CS);
+    wr_cmd(0x01); delay_ms(120);                 /* software reset */
+    wr_cmd_data(0xE0, gp, sizeof gp);            /* positive gamma */
+    wr_cmd_data(0xE1, gn, sizeof gn);            /* negative gamma */
+    wr_cmd_data(0xC0, c0, sizeof c0);            /* power control 1 */
+    v = 0x41; wr_cmd_data(0xC1, &v, 1);          /* power control 2 */
+    wr_cmd_data(0xC5, c5, sizeof c5);            /* VCOM */
+    v = LCD_MADCTL; wr_cmd_data(0x36, &v, 1);
+    v = 0x55; wr_cmd_data(0x3A, &v, 1);          /* 16 bit/pixel (parallel bus) */
+    v = 0x00; wr_cmd_data(0xB0, &v, 1);          /* interface mode */
+    v = 0xA0; wr_cmd_data(0xB1, &v, 1);          /* frame rate 60 Hz */
+    v = 0x02; wr_cmd_data(0xB4, &v, 1);          /* 2-dot inversion */
+    wr_cmd_data(0xB6, b6, sizeof b6);            /* display function */
+    v = 0xC6; wr_cmd_data(0xB7, &v, 1);          /* entry mode */
+    wr_cmd_data(0xF7, f7, sizeof f7);            /* adjust control 3 */
+    wr_cmd(0x11); delay_ms(120);                 /* sleep out */
+    wr_cmd(0x20);                                /* no inversion */
+    wr_cmd(0x29); delay_ms(20);                  /* display on */
+    pin_set(PIN_LCD_CS);
+}
+
 static void set_window(int x0, int y0, int x1, int y1) {
     wr_cmd(0x2A); wr_data(x0 >> 8); wr_data(x0); wr_data(x1 >> 8); wr_data(x1);
     wr_cmd(0x2B); wr_data(y0 >> 8); wr_data(y0); wr_data(y1 >> 8); wr_data(y1);
@@ -106,11 +138,12 @@ void lcd_init(void) {
 #endif
     delay_ms(120);
 
-    /* 0xD3 = ID4: this board reads 0x007796 (ST7796); 0x04 = MIPI RDDID */
+    /* 0xD3 = ID4: 0x007796 = ST7796, 0x009488 = ILI9488 (both seen in KT-LCD8H displays); 0x04 = MIPI RDDID */
     g_lcd_id = read_id(0xD3, 3);
     if (g_lcd_id == 0 || g_lcd_id == 0xFFFFFF) g_lcd_id = 0x04000000u | read_id(0x04, 3);
 
-    lcd_init_sequence();
+    if ((g_lcd_id & 0xFFFF) == 0x9488) lcd_init_ili9488();
+    else lcd_init_sequence();                    /* ST7796 */
     lcd_clear(C_BLACK);            /* backlight is switched on by the caller (fade-in) */
 }
 

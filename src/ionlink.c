@@ -31,6 +31,7 @@ static uint8_t state, seq, waiting, misses, comm_ok, ever_linked, rejected, push
 static uint32_t t_sent, t_next, t_timeout, t_last_tel;
 static uint32_t nonce_d;
 static ion_telem_t tel;
+static uint32_t n_ok, n_miss;          /* answers received / missed (INFO page) */
 static uint8_t ctrl_req[ION_TQ_LEN];
 
 /* controller identity from HELLO */
@@ -226,6 +227,7 @@ static void handle_resp(uint32_t now) {
     if (!(frame[2] & ION_RESP) || frame[3] != seq || cmd != waiting) return;   /* stale or foreign */
     waiting = 0;
     misses = 0;
+    n_ok++;
 
     if (len == 1 && p[0] == ION_E_NOT_LINKED && cmd != ION_CMD_HELLO) { link_restart(now); return; }
 
@@ -344,15 +346,17 @@ void ionlink_init(void) {
 
 void ionlink_stop(void) { il_uart_attach(0); state = IL_OFF; }
 
+void ionlink_stats(uint32_t *ok, uint32_t *miss) { *ok = n_ok; *miss = n_miss; }
+
 void ionlink_control(uint8_t assist, uint8_t level, uint8_t levels, uint8_t flags,
-                     uint16_t speed_limit, uint8_t power_pct) {
+                     uint16_t speed_limit, uint8_t power_pct, uint8_t walk_x10) {
     ctrl_req[ION_TQ_ASSIST] = assist;
     ctrl_req[ION_TQ_LEVEL] = level;
     ctrl_req[ION_TQ_LEVELS] = levels;
     ctrl_req[ION_TQ_FLAGS] = flags;
     ion_put16(ctrl_req + ION_TQ_SPEED_LIMIT, speed_limit);
     ctrl_req[ION_TQ_POWER_PCT] = power_pct;
-    ctrl_req[ION_TQ_RESERVED] = 0;
+    ctrl_req[ION_TQ_WALK_SPEED] = walk_x10;
 }
 
 static uint8_t pending_action;
@@ -383,6 +387,7 @@ void ionlink_poll(uint32_t now) {
         /* telemetry missing: keep asking (E30 comes from COMM_LOST_MS); a rebooted controller
          * answers NOT_LINKED and that restarts the handshake */
         if (misses < 255) misses++;
+        n_miss++;
     }
     if ((int32_t)(now - t_next) < 0) return;
 

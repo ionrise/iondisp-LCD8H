@@ -38,7 +38,8 @@ void ionlink_stop(void);
 void ionlink_rx_byte(uint8_t b);                 /* UART RX interrupt */
 void ionlink_poll(uint32_t now_ms);              /* main loop */
 void ionlink_control(uint8_t assist, uint8_t level, uint8_t levels, uint8_t flags,
-                     uint16_t speed_limit, uint8_t power_pct);
+                     uint16_t speed_limit, uint8_t power_pct, uint8_t walk_x10);
+void ionlink_stats(uint32_t *ok, uint32_t *miss);  /* answers received / missed */
 
 uint8_t  ionlink_state(void);                    /* IL_* */
 uint8_t  ionlink_comm_ok(void);                  /* telemetry is flowing */

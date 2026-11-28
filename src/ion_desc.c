@@ -31,7 +31,7 @@ static const ion_desc_t ebics_v1[] = {
     NUM("GEAR RATIO",  68, 1, 500, 1, R),
     NUM("PAS PULSES",  72, 1, 64, 1, R),
     NUM("SPD MAGNETS", 76, 1, 32, 1, R),
-    CUR("WALK CUR",    80, 200, 0, 0),
+    CUR("WALK CUR",    80, 200, B, ROLE_WALK_CURRENT),
     NUM("TS COEF",     84, 0, 100000, 500, 0),
     TICKMS("PAS TIMEOUT", 88, 50, 2000),
     TICKMS("RAMP END",    92, 20, 1000),

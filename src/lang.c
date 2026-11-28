@@ -24,6 +24,20 @@ static const char *const T[S_COUNT][2] = {
     [S_ON] = {"ZAP", "ON"},                      [S_OFF] = {"VYP", "OFF"},
     [S_BYE] = {"NASHLE", "BYE"},                 [S_ERRLOG] = {"- ZÁZNAM CHYB -", "- ERROR LOG -"},
     [S_NO_ERRORS] = {"žádné chyby", "no errors"},
+    [S_HALL_TITLE] = {"DETEKCE HALL", "HALL DETECTION"}, [S_HALL_1] = {"Zvedni kolo", "Lift the"},
+    [S_HALL_2] = {"s motorem", "motor wheel"},   [S_HALL_3] = {"nad zem.", "off the ground."},
+    [S_HALL_4] = {"Motor se roztočí.", "The motor will spin."},
+    [S_START] = {"spustit", "start"},            [S_BACK] = {"zpět", "back"},
+    [S_CHANGE] = {"změna", "change"},            [S_NEXT_DIGIT] = {"další číslice", "next digit"},
+    [S_DONE] = {"hotovo", "done"},               [S_HOLD_SAVE] = {"držet: uložit", "hold: save"},
+    [S_D_TENTHS] = {"desetiny", "tenths"},       [S_D_UNITS] = {"jednotky", "units"},
+    [S_D_TENS] = {"desítky", "tens"},            [S_D_HUNDREDS] = {"stovky", "hundreds"},
+    [S_D_THOUSANDS] = {"tisíce", "thousands"},
+    [S_I_FW] = {"Firmware", "Firmware"},         [S_I_CHIP] = {"Čip", "Chip"},
+    [S_I_PANEL] = {"Panel", "Panel"},            [S_I_CTRL] = {"Řídicí jednotka", "Controller"},
+    [S_I_LINK] = {"Spojení", "Link"},            [S_I_UPTIME] = {"Zapnuto", "Uptime"},
+    [S_I_ERRORS] = {"Chyby", "Errors"},          [S_ERRS] = {"chyb", "errors"},
+    [S_NONE] = {"žádné", "none"},
 };
 
 const char *tr(int id) {
@@ -59,12 +73,15 @@ static const char *const N[][2] = {
     {"MOTOR CUR", "PROUD MOTORU"}, {"PAS MAGNETS", "MAGNETY PAS"}, {"PAS CADENCE", "KADENCE PAS"},
     {"WHEEL CODE", "KÓD KOLA"}, {"CTRL TYPE", "TYP ŘJ"}, {"POWER RAMP", "RAMPA VÝKONU"},
     {"MOTOR CHAR", "CHARAKT. MOT."}, {"NO MELODY", "BEZ MELODIE"},
+    {"WALK SPEED", "RYCHLOST CHŮZE"}, {"TORQUE GAIN", "KALIB. MOMENTU"}, {"BATTERY CAP", "KAPACITA BATERIE"},
+    {"SPEED LIMIT", "LIMIT RYCHLOSTI"}, {"WHEEL CIRC", "OBVOD KOLA"},
     /* errors */
     {"OVERCURRENT", "NADPROUD"}, {"MOTOR PHASE", "FÁZE MOTORU"}, {"HALL SENSOR", "HALL SNÍMAČ"},
     {"BRAKE", "BRZDA"}, {"MOTOR HOT", "MOTOR PŘEHŘÁTÝ"}, {"CTRL HOT", "ŘJ PŘEHŘÁTÁ"},
     {"LOW VOLTAGE", "NÍZKÉ NAPĚTÍ"}, {"HIGH VOLTAGE", "VYSOKÉ NAPĚTÍ"}, {"MOTOR STALL", "MOTOR ZABLOK."},
     {"TORQUE SENS", "SNÍMAČ MOMENTU"}, {"SPEED SENS", "SNÍMAČ RYCHL."}, {"NO COMMS", "BEZ KOMUNIKACE"},
     {"SETTINGS REJ", "NASTAV. ODMÍTNUTO"}, {"CTRL ERROR", "CHYBA ŘJ"},
+    {"THROTTLE ERR", "CHYBA PLYNU"}, {"CURRENT SENS", "SNÍMAČ PROUDU"}, {"BATT TEMP", "TEPLOTA BAT."},
 };
 
 const char *tr_name(const char *en) {

@@ -24,6 +24,12 @@ static uint8_t  phase;           /* range: 0 waiting for acceleration, 1 settlin
 static uint16_t settle_ref;      /* speed reference while settling */
 static uint32_t settle_ms, measure_start_m;
 static int32_t  vfilt;           /* filtered voltage, mV */
+static uint32_t pedal_ms;        /* time pedalling on the trip */
+static uint64_t cad_acc, rider_acc;   /* rpm*ms, W*ms while pedalling */
+static int32_t  rider_filt;      /* W x16, ~1 s smoothing for the peak */
+static uint8_t  cur_level, cur_walk;
+static uint64_t lvl_uwh;         /* energy and distance on the current level since the last sample */
+static uint32_t lvl_mm;
 
 /* NMC open-circuit voltage curve, mV per cell -> % */
 static const uint16_t ocv_mv[] = {3000, 3300, 3450, 3550, 3620, 3680, 3730, 3790, 3860, 3940, 4030, 4150};
@@ -40,7 +46,7 @@ uint8_t ride_ocv_soc(uint32_t mv, uint8_t cells) {
     return 100;
 }
 
-static uint32_t capacity_mah(void) { return (uint32_t)(g_set.batt_ah ? g_set.batt_ah : 14) * 1000u; }
+static uint32_t capacity_mah(void) { return (uint32_t)(g_set.batt_ah_x10 ? g_set.batt_ah_x10 : 140) * 100u; }
 static uint32_t nominal_mv(void)   { return (uint32_t)g_set.cells * 3600u; }
 
 void ride_init(void) {
@@ -53,6 +59,8 @@ void ride_init(void) {
 void ride_reset_trip(void) {
     r.dist_m = 0; r.moving_s = 0; r.max_x10 = 0; r.avg_x10 = 0; r.wh_x10 = 0; r.whkm_x10 = 0;
     r.vmin_mv = 0;
+    r.cad_avg = r.cad_max = 0; r.rider_avg_w = r.rider_max_w = 0;
+    pedal_ms = 0; cad_acc = rider_acc = 0; rider_filt = 0;
     uWh_trip = 0; dist_mm_frac = 0; moving_ms = 0;
     phase = 0; r.range_km = -1;
 }
@@ -111,6 +119,23 @@ void ride_update(uint32_t dt, uint16_t spd, uint32_t mv, int32_t ma, int32_t pw)
     uWh_trip = (uint64_t)((int64_t)uWh_trip + uwh);
     r.wh_x10 = (int32_t)((int64_t)uWh_trip / 100000);
 
+    /* consumption per assist level: a sample every 500 m ridden on one level (not walking) */
+    if (cur_level && !cur_walk && spd >= 50) {
+        lvl_uwh = (uint64_t)((int64_t)lvl_uwh + uwh);
+        lvl_mm += mm;
+        if (lvl_mm >= 500000u) {
+            int64_t e = (int64_t)lvl_uwh;
+            if (e > 0) {
+                uint32_t smp = (uint32_t)(e / 100 / (lvl_mm / 1000u));        /* Wh/km x10 */
+                if (smp > 0 && smp < 2000) {
+                    uint16_t *w = &g_set.lvl_whkm_x10[cur_level - 1];
+                    *w = (uint16_t)(*w ? (*w * 3u + smp) / 4u : smp);
+                }
+            }
+            lvl_uwh = 0; lvl_mm = 0;
+        }
+    }
+
     /* range phases: wait for acceleration, wait until the speed is steady, then measure 300 m */
     switch (phase) {
     case 0:
@@ -140,3 +165,39 @@ void ride_update(uint32_t dt, uint16_t spd, uint32_t mv, int32_t ma, int32_t pw)
 }
 
 const ride_t *ride_get(void) { return &r; }
+
+void ride_set_level(uint8_t level, uint8_t walk) {
+    if (level != cur_level || walk != cur_walk) { lvl_uwh = 0; lvl_mm = 0; }
+    cur_level = level > 9 ? 9 : level; cur_walk = walk;
+}
+
+void ride_rider(uint32_t dt, uint8_t cad, int32_t w) {
+    if (cad == 255) return;
+    r.has_cadence = 1;
+    if (w >= 0) r.has_rider = 1;
+    if (!cad) { rider_filt -= rider_filt >> 3; return; }
+    pedal_ms += dt;
+    cad_acc += (uint64_t)cad * dt;
+    if (cad > r.cad_max) r.cad_max = cad;
+    r.cad_avg = (uint8_t)(cad_acc / pedal_ms);
+    if (w >= 0) {
+        rider_acc += (uint64_t)w * dt;
+        r.rider_avg_w = (uint16_t)(rider_acc / pedal_ms);
+        rider_filt += ((w << 4) - rider_filt) >> 3;            /* ~0.8 s at 100 ms steps */
+        if (rider_filt >> 4 > r.rider_max_w) r.rider_max_w = (uint16_t)(rider_filt >> 4);
+    }
+}
+
+uint32_t ride_rem_wh_x10(void) {
+    if (!r.soc_valid) return 0;
+    return (uint32_t)((uint64_t)capacity_mah() * nominal_mv() / 100000u * r.soc / 100u);
+}
+
+int16_t ride_range_level(uint8_t level) {
+    if (!level || level > 9) return -1;
+    uint16_t w = g_set.lvl_whkm_x10[level - 1];
+    uint32_t e = ride_rem_wh_x10();
+    if (!w || !e) return -1;
+    uint32_t km = e / w;
+    return (int16_t)(km > 9999 ? 9999 : km);
+}

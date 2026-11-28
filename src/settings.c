@@ -1,5 +1,6 @@
 /*
- * Persistent storage in the last 2 KB of flash (1 KB erase pages, per the vendor FLM):
+ * Persistent storage in the last 4 KB of flash (1 KB erase pages, per the vendor FLM;
+ * on the Cortex-M4 chip at the top of its 256 KB instead, see store_addr()):
  *   0x0801F000  error log (errlog.c), 0x0801F400 controller profile (ionlink)
  *   0x0801F800  settings page  - rewritten only when a setting changes
  *   0x0801FC00  odometer journal - 128 append-only entries {odo, ~odo};
@@ -10,12 +11,26 @@
 #include <string.h>
 #include <stddef.h>
 
-#define SET_ADDR   0x0801F800UL
-#define ODO_ADDR   0x0801FC00UL
+#define SET_ADDR   store_addr(STORE_SETTINGS)
+#define ODO_ADDR   store_addr(STORE_ODO)
 #define ODO_SLOTS  128u
-#define SET_MAGIC  0x4C43443BUL  /* bump when defaults/layout change */
+#define SET_MAGIC  0x4C43443CUL  /* bump when defaults/layout change */
+#define OLD_MAGIC  0x4C43443BUL  /* previous layout, converted on load */
+
+typedef struct {                 /* settings as saved by the previous firmware */
+    uint32_t magic;
+    uint16_t wheel_circ_mm;
+    uint8_t  max_speed, wheel_code, p1, p2, p3, p4, p5, c1, c2, c4, c5, c12, c13, c14;
+    uint8_t  cells, assist, brightness, units, proto, pas_levels, level_pct[9], auto_off_min;
+    uint8_t  batt_ah, night_pct, lang;
+    uint32_t vbat_cal, odo_m, crc;
+} settings_old_t;
 
 settings_t g_set;
+
+uint32_t store_addr(unsigned block) {
+    return chip_is_at32() ? 0x0803E000UL + block * 0x800u : 0x0801F000UL + block * 0x400u;
+}
 
 static const settings_t defaults = {
     .magic = SET_MAGIC, .wheel_circ_mm = 2075, .max_speed = 25, .wheel_code = 0x18,
@@ -23,16 +38,36 @@ static const settings_t defaults = {
     .c1 = 2, .c2 = 0, .c4 = 0, .c5 = 10, .c12 = 4, .c13 = 0, .c14 = 1,
     .cells = 13, .assist = 1, .brightness = 100, .units = 0,
     .proto = 0, .pas_levels = 5, .level_pct = {40, 55, 70, 85, 95}, .auto_off_min = 0,   /* 0 = stays on (development) */
-    .batt_ah = 14, .night_pct = 40, .lang = 0,
+    .walk_kmh_x10 = 60, .night_pct = 40, .lang = 0, .batt_ah_x10 = 140,
+    .ts_gain = 27,       /* ~27 mNm per 12-bit count: a typical 0.75..3.3 V sensor over ~90 Nm, calibrate */
     .vbat_cal = 103550,  /* 50.6 V -> 2001 counts on PA5 */
     .odo_m = 0,
 };
 
-static uint32_t calc_crc(const settings_t *s) {
-    const uint8_t *p = (const uint8_t *)s;
+static uint32_t fnv(const void *v, unsigned n) {
+    const uint8_t *p = (const uint8_t *)v;
     uint32_t h = 2166136261u;                     /* FNV-1a */
-    for (unsigned i = 0; i < offsetof(settings_t, crc); i++) h = (h ^ p[i]) * 16777619u;
+    for (unsigned i = 0; i < n; i++) h = (h ^ p[i]) * 16777619u;
     return h;
+}
+static uint32_t calc_crc(const settings_t *s) { return fnv(s, offsetof(settings_t, crc)); }
+
+/* settings saved by the previous firmware -> current layout; returns 1 if it was valid */
+static int convert_old(uint32_t addr) {
+    settings_old_t o;
+    memcpy(&o, (const void *)addr, sizeof o);
+    if (o.magic != OLD_MAGIC || o.crc != fnv(&o, offsetof(settings_old_t, crc))) return 0;
+    g_set = defaults;
+    g_set.wheel_circ_mm = o.wheel_circ_mm; g_set.max_speed = o.max_speed; g_set.wheel_code = o.wheel_code;
+    g_set.p1 = o.p1; g_set.p2 = o.p2; g_set.p3 = o.p3; g_set.p4 = o.p4; g_set.p5 = o.p5;
+    g_set.c1 = o.c1; g_set.c2 = o.c2; g_set.c4 = o.c4; g_set.c5 = o.c5;
+    g_set.c12 = o.c12; g_set.c13 = o.c13; g_set.c14 = o.c14;
+    g_set.cells = o.cells; g_set.assist = o.assist; g_set.brightness = o.brightness; g_set.units = o.units;
+    g_set.proto = o.proto; g_set.pas_levels = o.pas_levels; memcpy(g_set.level_pct, o.level_pct, 9);
+    g_set.auto_off_min = o.auto_off_min; g_set.night_pct = o.night_pct; g_set.lang = o.lang;
+    g_set.batt_ah_x10 = (uint16_t)((o.batt_ah ? o.batt_ah : 14) * 10u);
+    g_set.vbat_cal = o.vbat_cal; g_set.odo_m = o.odo_m;
+    return 1;
 }
 
 /* ---- flash primitives (interrupts off while the flash is busy) ---- */
@@ -108,7 +143,13 @@ void settings_store_page(uint32_t addr, const void *data, unsigned len) {
 
 void settings_load(void) {
     memcpy(&g_set, (const void *)SET_ADDR, sizeof g_set);
-    if (g_set.magic != SET_MAGIC || g_set.crc != calc_crc(&g_set)) g_set = defaults;
+    if (g_set.magic != SET_MAGIC || g_set.crc != calc_crc(&g_set)) {
+        if (!convert_old(SET_ADDR) && !(chip_is_at32() && convert_old(0x0801F800UL)))   /* older firmware */
+            g_set = defaults;
+    }
+    if (g_set.walk_kmh_x10 < 5 || g_set.walk_kmh_x10 > 60) g_set.walk_kmh_x10 = 60;
+    if (g_set.batt_ah_x10 < 10) g_set.batt_ah_x10 = 140;
+    if (g_set.proto > PROTO_BAFANG) g_set.proto = PROTO_AUTO;
     uint32_t j;
     if (journal_last(&j) >= 0 && j > g_set.odo_m) g_set.odo_m = j;
 }

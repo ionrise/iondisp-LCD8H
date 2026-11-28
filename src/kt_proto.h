@@ -33,5 +33,8 @@ extern volatile kt_rx_t g_kt_rx;
 void kt_init(void);
 void kt_send(const kt_tx_t *t);
 void uart_send(const uint8_t *p, uint8_t n);   /* blocking, shared by both protocols */
-extern volatile uint8_t g_uart_ion;
+extern volatile uint8_t g_uart_ion, g_uart_bafang;
+void uart_baud(uint32_t baud);
+int  uart_tx_free(void);                       /* a byte can be written without waiting */
+void uart_put(uint8_t c);                 /* KT / IONRISE 9600, Bafang 1200 */
 #endif

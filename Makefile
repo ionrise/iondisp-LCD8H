@@ -1,11 +1,12 @@
 # Build: make            (needs arm-none-eabi-gcc in PATH)
 # Flash: make flash      (pyOCD + MindMotion pack, see README)
 TARGET  = lcd8h
+FW_VER := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 CC      = arm-none-eabi-gcc
 OBJCOPY = arm-none-eabi-objcopy
 SIZE    = arm-none-eabi-size
 CFLAGS  = -mcpu=cortex-m3 -mthumb -Os -g -Wall -Wextra -std=gnu11 \
-          -ffunction-sections -fdata-sections -Isrc -Iprotocol $(EXTRA_CFLAGS)
+          -ffunction-sections -fdata-sections -Isrc -Iprotocol -DFW_VER=\"$(FW_VER)\" $(EXTRA_CFLAGS)
 LDFLAGS = -mcpu=cortex-m3 -mthumb -T mm32f103rb.ld -nostartfiles \
           -Wl,--gc-sections -specs=nano.specs -specs=nosys.specs
 SRC     = $(wildcard src/*.c)
@@ -45,7 +46,7 @@ sim-kt: | build
 	./build/sim_kt.exe
 .PHONY: sim sim-kt
 # ---- screens rendered on the PC (real ui.c / menu.c / fonts) -> build/ui_*.png ----
-UISIM_SRC = sim/uisim.c src/ui.c src/menu.c src/font.c src/lang.c src/ride.c src/ion_desc.c
+UISIM_SRC = sim/uisim.c src/ui.c src/menu.c src/font.c src/ring.c src/lang.c src/ride.c src/ion_desc.c
 uisim: | build
 	$(HOSTCC) -O1 -w -Iprotocol -Isrc $(UISIM_SRC) -o build/uisim.exe
 	./build/uisim.exe

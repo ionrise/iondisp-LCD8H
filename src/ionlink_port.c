@@ -6,7 +6,7 @@
 #include "board.h"
 #include <string.h>
 
-#define PROFILE_ADDR 0x0801F400UL     /* 1 KB page reserved in mm32f103rb.ld */
+#define PROFILE_ADDR store_addr(STORE_PROFILE)     /* see settings.h */
 
 uint32_t il_millis(void) { return millis(); }
 void il_uart_send(const uint8_t *p, uint8_t n) { uart_send(p, n); }

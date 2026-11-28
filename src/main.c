@@ -1,29 +1,32 @@
 /*
- * iondisp - open firmware for the Kunteng KT-LCD8H (MM32F103RBT6 board revision).
+ * iondisp - open firmware for the Kunteng KT-LCD8H (MM32F103RBT6 or AT32F415 board revision).
  *
  * Buttons (riding screen):
  *   UP / DOWN click     assist level +/- (0 .. PAS LEVELS, 3..9)
  *   UP hold             light on/off
- *   DOWN hold           walk assist (while held)
- *   POWER click         next screen: riding / trip statistics / motor and battery
+ *   DOWN hold           walk assist after 1 s, while held (up to WALK SPEED)
+ *   POWER click         next screen: riding / trip / live values / battery
  *   POWER hold (1.2 s)  power off on release (saves odometer and settings)
- *   UP + DOWN hold      settings menu (only during the first 7 s after power on);
+ *   UP + DOWN hold      first 7 s after power on: settings menu;
+ *                       later: INFO page (firmware, chip, controller, link, errors), any key = back
  *                       in the menu: UP/DOWN move, POWER selects, UP+DOWN hold = Basic/Advanced,
  *                       POWER hold = save and exit
  *
- * Controller protocol: IONRISE (protocol/IONRISE_PROTOCOL.md), KT, or AUTO
+ * Controller protocol: IONRISE (protocol/IONRISE_PROTOCOL.md), KT, Bafang, or AUTO
  * (IONRISE, falls back to KT when no IONRISE controller answers within 3 s).
  *
  * Error codes (shown as Exx, text on the info line):
  *   21 overcurrent   22 throttle    23 motor phase  24 hall sensor   25 brake
  *   26 motor hot     27 ctrl hot    28 low voltage  29 high voltage  30 NO COMMUNICATION
  *   31 motor stall   32 torque sensor  33 speed sensor  34 settings rejected
+ *   (Bafang controllers: their own codes, e.g. 08 hall, 10 controller hot, 21 speed sensor)
  */
 #include "board.h"
 #include "system.h"
 #include "lcd.h"
 #include "buttons.h"
 #include "kt_proto.h"
+#include "bafang.h"
 #include "ionlink.h"
 #include "ionproto.h"
 #include "settings.h"
@@ -33,16 +36,25 @@
 #include "ride.h"
 #include "errlog.h"
 #include "lang.h"
+#include <stdio.h>
+#include <string.h>
+
+#ifndef FW_VER
+#define FW_VER "dev"
+#endif
 
 #define COMM_TIMEOUT     1000u   /* KT: ms without a valid frame -> E30 */
 #define MENU_WINDOW_MS   7000u   /* UP + DOWN opens the menu only this long after power on */
 #define MENU_HOLD_MS     1200u
 #define AUTO_FALLBACK_MS 3000u
+#define WALK_DELAY_MS    1000u   /* DOWN held this long before walk assist starts */
 
 static ui_data_t d;
 static uint32_t odo_mm_frac, boot_ms, last_activity;
-static uint8_t use_ion, comm_was_ok, last_err;
-static int32_t pwr_acc; static uint8_t pwr_n;
+static uint8_t use_ion, use_bf, comm_was_ok, last_err;
+static int32_t pwr_acc, rid_acc; static uint8_t pwr_n, rid_n;
+static uint8_t info_mode, info_wait_release;
+static int32_t power_seen = 500, regen_seen = 300;      /* fallback arc scales: highest seen */
 
 static void power_off(void) {
     ui_message(tr(S_BYE));
@@ -62,13 +74,63 @@ static const struct { uint16_t bit; uint8_t code; const char *text; } err_map[] 
     {ION_ER_TORQUE, 0x32, "TORQUE SENS"},       {ION_ER_SPEED_SENSOR, 0x33, "SPEED SENS"},
     {ION_ER_SETTINGS, 0x34, "SETTINGS"},        {ION_ER_COMM, 0x30, "NO COMMS"},
 };
+/* Bafang status codes (0x01 normal, 0x03 braking are not faults) */
+static const struct { uint8_t code; const char *text; } bf_err[] = {
+    {0x04, "THROTTLE"}, {0x05, "THROTTLE ERR"}, {0x06, "LOW VOLTAGE"}, {0x07, "HIGH VOLTAGE"},
+    {0x08, "HALL SENSOR"}, {0x09, "MOTOR PHASE"}, {0x10, "CTRL HOT"}, {0x11, "MOTOR HOT"},
+    {0x12, "CURRENT SENS"}, {0x13, "BATT TEMP"}, {0x14, "MOTOR HOT"}, {0x15, "CTRL HOT"},
+    {0x21, "SPEED SENS"}, {0x25, "TORQUE SENS"}, {0x26, "TORQUE SENS"},
+};
 
 static void set_error(uint8_t code, const char *text) { d.err_code = code; d.err_text = text; }
+
+/* full scale of the power arcs: the controller's battery / regen current limits, else the highest seen */
+static const ion_desc_t *role_item(uint8_t role) {
+    const ion_layout_t *L = use_ion ? ionlink_layout() : 0;
+    for (uint8_t i = 0; L && i < L->count; i++) if (L->items[i].role == role) return &L->items[i];
+    return 0;
+}
+static void arc_scales(void) {
+    int32_t p = d.power_w;
+    if (p > power_seen) power_seen = p;
+    if (-p > regen_seen) regen_seen = -p;
+    uint32_t mv = d.vbat_mv ? d.vbat_mv : (uint32_t)g_set.cells * 3700u;
+    const ion_desc_t *bi = role_item(ROLE_BATT_CURRENT), *ri = role_item(ROLE_REGEN_CURRENT);
+    int32_t ia = bi ? ion_desc_get(bi, g_profile.data) : 0, ir = ri ? ion_desc_get(ri, g_profile.data) : 0;
+    if (bi && bi->dec) ia /= 10;
+    if (ri && ri->dec) ir /= 10;
+    int32_t pf = ia > 0 ? (int32_t)(ia * mv / 1000u) : power_seen;
+    int32_t rf = ir > 0 ? (int32_t)(ir * mv / 1000u) : regen_seen;
+    d.power_full_w = (uint16_t)(pf > 30000 ? 30000 : pf < 100 ? 100 : pf);
+    d.regen_full_w = (uint16_t)(rf > 30000 ? 30000 : rf < 100 ? 100 : rf);
+}
+
+/* rider: torque sensor (raw ADC, zero learned while not pedalling) x cadence */
+static int32_t tq_zero = -1;
+static uint16_t tq_still_ms;
+static void rider_power(uint16_t raw, uint8_t cad, uint32_t dt) {
+    d.torque_dnm = -1; d.rider_w = -1;
+    if (raw == 0xFFFF || cad == 255) return;
+    g_torque_seen = 1;
+    if (cad == 0) {
+        if (tq_still_ms < 2000) tq_still_ms = (uint16_t)(tq_still_ms + dt);
+        if (tq_zero < 0) tq_zero = raw << 4;
+        else if (tq_still_ms >= 2000) tq_zero += ((int32_t)(raw << 4) - tq_zero) >> 4;
+    } else tq_still_ms = 0;
+    if (tq_zero < 0 || !g_set.ts_gain) return;
+    int32_t c = (int32_t)raw - (tq_zero >> 4);
+    if (c < 0) c = 0;
+    int32_t dnm = c * g_set.ts_gain / 100;                       /* mNm/count -> 0.1 Nm */
+    d.torque_dnm = (int16_t)(dnm > 30000 ? 30000 : dnm);
+    int32_t w = dnm * cad * 1047 / 100000;                      /* P = T * 2 pi n / 60 */
+    d.rider_w = (int16_t)(w > 30000 ? 30000 : w);
+}
 
 /* ---------- ride data ---------- */
 static void update_ride(uint32_t dt_ms) {
     uint32_t now = millis();
     set_error(0, 0);
+    d.rider_w = -1; d.torque_dnm = -1; d.throttle = 255; d.has_assist_used = 0;
 
     if (use_ion) {
         const ion_telem_t *t = ionlink_telem();
@@ -82,6 +144,9 @@ static void update_ride(uint32_t dt_ms) {
         d.phase_dA = ok ? t->phase_dA : INT16_MIN;
         d.cadence = ok ? t->cadence : 255;
         d.assist_used = ok ? t->assist_used : 0;
+        d.has_assist_used = (uint8_t)ok;
+        d.throttle = ok ? t->throttle : 255;
+        if (ok) rider_power(t->torque, t->cadence, dt_ms);
         if (ok && t->volt_x100) d.vbat_mv = (uint32_t)t->volt_x100 * 10u;
         if (ok) comm_was_ok = 1;
         if (!ok && (ionlink_ever_linked() || now - boot_ms > AUTO_FALLBACK_MS)) set_error(0x30, "NO COMMS");
@@ -90,6 +155,18 @@ static void update_ride(uint32_t dt_ms) {
             for (unsigned i = 0; i < sizeof err_map / sizeof err_map[0]; i++)
                 if (t->errors & err_map[i].bit) { set_error(err_map[i].code, err_map[i].text); break; }
         } else if (ok && t->error_code) set_error(t->error_code, "CTRL ERROR");
+    } else if (use_bf) {
+        int ok = bafang_comm_ok(now);
+        d.speed_x10 = ok ? (uint16_t)((uint32_t)g_bf.rpm * g_set.wheel_circ_mm * 6u / 10000u) : 0;
+        d.batt_dA = ok ? (int16_t)(g_bf.amp_x2 * 5) : INT16_MIN;
+        d.power_w = ok ? (int16_t)((int32_t)d.vbat_mv * g_bf.amp_x2 / 2000) : 0;
+        d.motor_temp_c = d.ctrl_temp_c = -128; d.phase_dA = INT16_MIN; d.cadence = 255; d.assist_used = 0;
+        if (!ok) { if (g_bf.ok || now - boot_ms > AUTO_FALLBACK_MS) set_error(0x30, "NO COMMS"); }
+        else {
+            comm_was_ok = 1;
+            for (unsigned i = 0; i < sizeof bf_err / sizeof bf_err[0]; i++)
+                if (g_bf.status == bf_err[i].code) { set_error(g_bf.status, bf_err[i].text); break; }
+        }
     } else {
         uint16_t per = g_kt_rx.wheel_period_ms;
         d.speed_x10 = (per > 0 && per < 3000) ? (uint16_t)(36u * g_set.wheel_circ_mm / per) : 0;
@@ -100,6 +177,7 @@ static void update_ride(uint32_t dt_ms) {
         if (lost) { d.speed_x10 = 0; d.power_w = 0; set_error(0x30, "NO COMMS"); }
         else { comm_was_ok = 1; if (g_kt_rx.error) set_error(g_kt_rx.error, "CTRL ERROR"); }
     }
+    arc_scales();
 
     /* error log: every new fault once (E30 only after the link had worked in this power cycle) */
     if (d.err_code && d.err_code != last_err && (d.err_code != 0x30 || comm_was_ok)) errlog_add(d.err_code, g_set.odo_m);
@@ -107,8 +185,10 @@ static void update_ride(uint32_t dt_ms) {
 
     /* ride computer: statistics, state of charge, range */
     if (menu_trip_reset) { menu_trip_reset = 0; ride_reset_trip(); }
+    ride_set_level(d.assist, d.walk);
     ride_update(dt_ms, d.speed_x10, d.vbat_mv, d.batt_dA == INT16_MIN ? RIDE_NO_CURRENT : (int32_t)d.batt_dA * 100,
                 d.power_w);
+    ride_rider(dt_ms, d.cadence, d.rider_w);
     const ride_t *r = ride_get();
     d.trip_m = r->dist_m;
     d.batt_pct = r->soc;
@@ -119,23 +199,79 @@ static void update_ride(uint32_t dt_ms) {
     d.odo_m = g_set.odo_m;
 
     pwr_acc += d.power_w; pwr_n++;
-    if (pwr_n >= 10) { ui_power_sample((int16_t)(pwr_acc / pwr_n)); pwr_acc = 0; pwr_n = 0; }   /* 1 per second */
+    if (d.rider_w >= 0) { rid_acc += d.rider_w; rid_n++; }
+    if (pwr_n >= 10) {                                       /* 1 per second */
+        ui_power_sample((int16_t)(pwr_acc / pwr_n), rid_n ? (int16_t)(rid_acc / rid_n) : -1);
+        pwr_acc = 0; pwr_n = 0; rid_acc = 0; rid_n = 0;
+    }
+}
+
+/* ---------- INFO page ---------- */
+static void show_info(void) {
+    static char v[7][40];
+    static const char *names[7];
+    const int ids[7] = {S_I_FW, S_I_CHIP, S_I_PANEL, S_I_CTRL, S_I_LINK, S_I_UPTIME, S_I_ERRORS};
+    for (int i = 0; i < 7; i++) names[i] = tr(ids[i]);
+    const char *dt = __DATE__;                                  /* "Nov 26 2026" */
+    snprintf(v[0], sizeof v[0], "%s  %.6s", FW_VER, dt);
+    snprintf(v[1], sizeof v[1], "%s  %lu MHz", chip_is_at32() ? "AT32F415" : "MM32F103", (unsigned long)(g_hclk / 1000000u));
+    uint32_t id = g_lcd_id & 0xFFFF;
+    if (id == 0x9488) strcpy(v[2], "ILI9488"); else if (id == 0x7796) strcpy(v[2], "ST7796");
+    else snprintf(v[2], sizeof v[2], "0x%06lX", (unsigned long)(g_lcd_id & 0xFFFFFF));
+    uint32_t ok = 0, bad = 0;
+    if (use_ion) {
+        if (!ionlink_ever_linked()) strcpy(v[3], "IONRISE");
+        else snprintf(v[3], sizeof v[3], "%s %u.%u · IONRISE", ionlink_family() == ION_FW_EBICS_LISHUI ? "Lishui" :
+                      ionlink_family() == ION_FW_EBICS_KUNTENG ? "KT" : "?", ionlink_fw_version() >> 8, ionlink_fw_version() & 0xFF);
+        ionlink_stats(&ok, &bad);
+    } else if (use_bf) { strcpy(v[3], "Bafang"); ok = g_bf.ok; bad = g_bf.bad; }
+    else { strcpy(v[3], "KT"); ok = g_kt_rx.frames_ok; bad = g_kt_rx.frames_bad; }
+    if (ok + bad) {
+        uint32_t q = (uint32_t)((uint64_t)ok * 1000u / (ok + bad));
+        snprintf(v[4], sizeof v[4], "%lu%c%lu %%  ·  %lu %s", (unsigned long)(q / 10), g_set.lang ? '.' : ',',
+                 (unsigned long)(q % 10), (unsigned long)bad, tr(S_ERRS));
+    } else strcpy(v[4], "-");
+    uint32_t s = millis() / 1000u;
+    snprintf(v[5], sizeof v[5], "%lu:%02lu:%02lu", (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
+    /* errors: codes in the log with how often each appears (newest first) */
+    uint8_t codes[4] = {0}, cnt[4] = {0}, nc = 0;
+    for (uint8_t i = 0; i < errlog_count(); i++) {
+        uint8_t c; uint32_t o; errlog_get(i, &c, &o);
+        uint8_t j = 0;
+        while (j < nc && codes[j] != c) j++;
+        if (j == nc && nc < 4) { codes[nc] = c; nc++; }
+        if (j < 4) cnt[j]++;
+    }
+    int n = 0;
+    v[6][0] = 0;
+    for (uint8_t j = 0; j < nc && j < 3; j++)
+        n += snprintf(v[6] + n, sizeof v[6] - n, "%sE%02X ×%u", j ? "   " : "", codes[j], cnt[j]);
+    if (!nc) strcpy(v[6], tr(S_NONE));
+    const char *vals[7] = {v[0], v[1], v[2], v[3], v[4], v[5], v[6]};
+    ui_info(names, vals, 7, nc ? 6 : -1);
 }
 
 /* ---------- buttons on the riding screen ---------- */
-static uint16_t both_held_ms;
+static uint16_t both_held_ms, down_ms;
+static uint8_t walk_req, walk_used, walk_cut;
 
 static void handle_buttons_main(int *in_menu, uint32_t dt) {
     int up = buttons_held(BTN_UP), dn = buttons_held(BTN_DOWN);
+    if (info_mode) {                                         /* INFO: any key (after release) = back */
+        uint8_t ep = buttons_event(BTN_POWER), eu = buttons_event(BTN_UP), ed = buttons_event(BTN_DOWN);
+        if (info_wait_release) { if (!up && !dn) info_wait_release = 0; return; }
+        if (ep || eu || ed) { info_mode = 0; ui_full_redraw(); }
+        return;
+    }
     if (up && dn) {
-        /* UP + DOWN together: menu (first 7 s only); eat the single-button events */
+        /* UP + DOWN together: menu (first 7 s), INFO later; eat the single-button events */
         (void)buttons_event(BTN_UP); (void)buttons_event(BTN_DOWN);
         both_held_ms = (uint16_t)(both_held_ms + dt);
-        d.walk = 0;
-        if (both_held_ms >= MENU_HOLD_MS && millis() - boot_ms < MENU_WINDOW_MS) {
+        walk_req = 0; walk_used = 1; d.walk = 0;
+        if (both_held_ms >= MENU_HOLD_MS) {
             both_held_ms = 0;
-            *in_menu = 1;
-            menu_enter();
+            if (millis() - boot_ms < MENU_WINDOW_MS) { *in_menu = 1; menu_enter(); }
+            else { info_mode = 1; info_wait_release = 1; ui_full_redraw(); show_info(); }
         }
         return;
     }
@@ -147,8 +283,21 @@ static void handle_buttons_main(int *in_menu, uint32_t dt) {
     if (ep == EV_CLICK) ui_next_screen();
     if (eu == EV_CLICK && d.assist < g_set.pas_levels) d.assist++;
     if (eu == EV_LONG) d.light = !d.light;
-    if (ed == EV_CLICK && d.assist > 0) d.assist--;
-    d.walk = dn && !buttons_held(BTN_POWER) && d.speed_x10 < 60;
+    if (ed == EV_CLICK && !walk_used && d.assist > 0) d.assist--;    /* not after walk assist */
+
+    /* walk assist: DOWN held 1 s; stops above the walk speed limit and resumes a little below it
+     * (IONRISE controllers regulate to the limit themselves, the display only cuts off as a backup) */
+    if (dn && !buttons_held(BTN_POWER)) {
+        if (down_ms < WALK_DELAY_MS) down_ms = (uint16_t)(down_ms + dt);
+        if (down_ms >= WALK_DELAY_MS) { walk_req = 1; walk_used = 1; }
+    } else {
+        down_ms = 0; walk_req = 0;
+        if (!dn) walk_used = 0;
+    }
+    int lim = g_set.walk_kmh_x10, margin = use_ion ? 10 : 5;
+    if (walk_cut) { if (d.speed_x10 + 3 < lim) walk_cut = 0; }
+    else if (d.speed_x10 > lim + margin) walk_cut = 1;
+    d.walk = walk_req && !walk_cut;
 }
 
 /* ---------- controller link ---------- */
@@ -172,7 +321,7 @@ static void send_kt(void) {
 
 static void update_ion_control(void) {
     uint8_t f = (uint8_t)((d.light ? ION_CF_LIGHT : 0) | (d.walk ? ION_CF_WALK : 0));
-    ionlink_control(assist_byte(), d.assist, g_set.pas_levels, f, 0, 100);
+    ionlink_control(assist_byte(), d.assist, g_set.pas_levels, f, 0, 100, g_set.walk_kmh_x10);
 }
 
 int main(void) {
@@ -186,13 +335,17 @@ int main(void) {
     ride_init();
     errlog_init();
     d.motor_temp_c = d.ctrl_temp_c = -128; d.batt_dA = d.phase_dA = INT16_MIN; d.cadence = 255;
+    d.rider_w = -1; d.torque_dnm = -1; d.throttle = 255;
+    d.power_full_w = 500; d.regen_full_w = 300;
 
     lcd_init();
     ui_boot_logo();
     vbat_init();
     kt_init();
-    use_ion = g_set.proto != 2;
+    use_bf = g_set.proto == PROTO_BAFANG;
+    use_ion = g_set.proto != PROTO_KT && !use_bf;
     if (use_ion) ionlink_init();
+    if (use_bf) bafang_init();
     for (int b = 0; b <= g_set.brightness; b += 2) {             /* fade in, link already starting */
         board_backlight((uint8_t)b);
         for (uint32_t t = millis(); millis() - t < 12;) if (use_ion) ionlink_poll(millis());
@@ -213,7 +366,7 @@ int main(void) {
     int in_menu = 0;
     uint8_t night_applied = 0;
     last_activity = millis();
-    uint32_t t_btn = 0, t_tx = 0, t_ui = millis(), t_ride = 0, t_save = millis();
+    uint32_t t_btn = 0, t_tx = 0, t_ui = millis(), t_ride = 0, t_save = millis(), t_info = 0;
     uint32_t odo_saved = g_set.odo_m;
 
     for (;;) {
@@ -226,10 +379,13 @@ int main(void) {
             update_ion_control();
             ionlink_poll(now);
             /* AUTO: no IONRISE controller answered -> KT protocol for this power cycle */
-            if (g_set.proto == 0 && !ionlink_ever_linked() && now - boot_ms > AUTO_FALLBACK_MS) {
+            if (g_set.proto == PROTO_AUTO && !ionlink_ever_linked() && now - boot_ms > AUTO_FALLBACK_MS) {
                 ionlink_stop();
                 use_ion = 0;
             }
+        } else if (use_bf) {
+            bafang_control(d.assist, g_set.pas_levels, d.walk, d.light, g_set.max_speed, g_set.wheel_circ_mm);
+            bafang_poll(now);
         } else if (now - t_tx >= 100) {
             t_tx = now;
             send_kt();
@@ -246,7 +402,8 @@ int main(void) {
                 if (!menu_handle(dt)) { in_menu = 0; ui_full_redraw(); night_applied = 255; }
             } else {
                 handle_buttons_main(&in_menu, dt);
-                if (!in_menu) ui_update(&d);
+                if (info_mode) { if (now - t_info >= 1000) { t_info = now; show_info(); } }
+                else if (!in_menu) ui_update(&d);
             }
             /* night mode: dimmer backlight while the light is on */
             if (!in_menu && d.light != night_applied) {

@@ -16,7 +16,8 @@
 #warning "board.h: LCD/backlight pins verified, buttons/UART/VBAT/power-hold still guesses"
 #endif
 
-#define F_CPU  72000000UL  /* HSI x PLL, set up in board_init (vendor SetSysClockTo72_HSI) */
+#define F_CPU  72000000UL  /* peripheral clock base: APB2 = 72 MHz, APB1 = 36 MHz on both chips */
+extern uint32_t g_hclk;    /* core clock: 72 MHz (MM32) or 144 MHz (AT32), set in board_init */
 
 typedef struct { GPIO_TypeDef *port; uint8_t pin; } pin_t;
 

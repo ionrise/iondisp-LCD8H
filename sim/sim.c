@@ -235,7 +235,7 @@ int main(void) {
     run(10000);
     CHECK(telem_bad == 0 && telem_ok >= 95, "telemetry: %lu exact, %lu wrong (10 s, expect ~100)", telem_ok, telem_bad);
     CHECK(comm_down_ms == 0, "no communication gaps (%lu ms)", comm_down_ms);
-    ionlink_control(153, 3, 5, ION_CF_LIGHT, 0, 100);
+    ionlink_control(153, 3, 5, ION_CF_LIGHT, 0, 100, 0);
     run(300);
     CHECK(c_last_ctrl[ION_TQ_ASSIST] == 153 && c_last_ctrl[ION_TQ_LEVEL] == 3 && c_last_ctrl[ION_TQ_FLAGS] == ION_CF_LIGHT,
           "control reaches the controller (assist %u, level %u, flags %02X)", c_last_ctrl[0], c_last_ctrl[1], c_last_ctrl[3]);
