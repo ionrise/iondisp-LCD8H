@@ -194,7 +194,7 @@ Request, 8 bytes:
 | 3 | u8 | control flags (below) |
 | 4 | u16 | speed limit in km/h: 0 = controller's own setting, 0xFFFF = no limit, else the limit (up to 65534) |
 | 6 | u8 | power limit 0–100 % of the controller's current limits (100 = full) |
-| 7 | u8 | reserved, 0 |
+| 7 | u8 | walk assist speed limit in 0.1 km/h while `WALK` is set (60 = 6.0 km/h); 0 = the controller's own walk speed. Older controllers ignore it (it was reserved, 0) |
 
 | Control flag bit | Name | Meaning |
 |---|---|---|
@@ -488,7 +488,7 @@ Source: `kunteng/settings.h`. Valid when bytes 0–1 are `'K' 'T'`, byte 2 = 1, 
 | 20 | u8 | wheel size default | KT display code | 0–31 |
 | 21 | u8 | controller type | 1 S06S, 2 S12S | 1–2 |
 | 22 | u8 | phase current factor | ×0.1 | 10–40 |
-| 23 | u8 | display protocol | 0 Kunteng … (IONRISE: new value) | |
+| 23 | u8 | display protocol | 0 Kunteng … 8 EBiCS, 9 IONRISE | 0–9 |
 | 24 | u8 | power ramp | ×0.1 s (0 = default) | 0–100 |
 | 25 | i8 | FOC delay compensation | ×4 µs | -128–127 |
 | 26 | u8 | motor characteristic | number (0 = 202) | 0–255 |
@@ -508,6 +508,10 @@ KT flags (offset 8): bit 0 direct drive, 1 PAS on the left, 2 over-voltage prote
 **Flash budget.** Code area 0x7700 bytes (30 464). The current KM5S build uses 29 780 bytes, leaving **684** free.
 The KM5S driver occupies 1 075 bytes (`KingMeter_Init` 200, `KingMeter_Service` 648, `kingmeter_update` 136, tables 91).
 `DISPLAY_TYPE_IONRISE` replaces it, so the protocol may use **~1 750 bytes**.
+
+As built (EBiCS, 2026-11): the protocol core and the port are ~2.3 KB. They fit because the one call of CMSIS
+`arm_sqrt_q31` (the only user of soft float, ~1.2 KB of library) was replaced by an integer square root: the
+IONRISE sensorless build uses 29 492 of 30 464 bytes.
 
 | Part | Flash (Cortex-M3, -Os) | RAM |
 |---|---|---|
