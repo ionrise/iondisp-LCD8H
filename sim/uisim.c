@@ -132,9 +132,9 @@ static void shot(const char *lang, const char *name, int scr, ui_data_t d) {
 static void screens(const char *lang) {
     ui_data_t d = base();
     shot(lang, "1_main", SCR_MAIN, d);
-    d.speed_x10 = 86; d.power_w = 148; d.rider_w = 120; d.assist = 1; d.light = 0; shot(lang, "1b_main_8", SCR_MAIN, d);
-    d = base(); d.speed_x10 = 999; d.power_w = 890; d.assist = 5; shot(lang, "1c_main_99", SCR_MAIN, d);
-    d = base(); d.speed_x10 = 6550; d.power_w = 600; d.rider_w = 0; shot(lang, "1d_main_655", SCR_MAIN, d);
+    d.speed_x10 = 86; d.power_w = 148; d.rider_w = 120; d.assist = 1; d.light = 0; d.batt_pct = 100; shot(lang, "1b_main_8", SCR_MAIN, d);
+    d = base(); d.speed_x10 = 999; d.power_w = 890; d.assist = 5; d.batt_pct = 18; shot(lang, "1c_main_99", SCR_MAIN, d);
+    d = base(); d.speed_x10 = 6550; d.power_w = 600; d.rider_w = 0; d.batt_pct = 7; shot(lang, "1d_main_655", SCR_MAIN, d);
     d = base(); d.speed_x10 = 1270; d.power_w = -210; d.rider_w = 0; d.assist = 2; shot(lang, "2_main_regen", SCR_MAIN, d);
     d = kt(); d.walk = 1; d.speed_x10 = 45; d.power_w = 90; shot(lang, "2b_main_walk_kt", SCR_MAIN, d);
     d = base(); d.err_code = 0x24; d.err_text = "HALL SENSOR"; shot(lang, "2c_main_err", SCR_MAIN, d);

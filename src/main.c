@@ -28,6 +28,7 @@
 #include "kt_proto.h"
 #include "bafang.h"
 #include "ionlink.h"
+#include "bootshare.h"
 #include "ionproto.h"
 #include "settings.h"
 #include "vbat.h"
@@ -55,6 +56,11 @@ static uint8_t use_ion, use_bf, comm_was_ok, last_err;
 static int32_t pwr_acc, rid_acc; static uint8_t pwr_n, rid_n;
 static uint8_t info_mode, info_wait_release;
 static int32_t power_seen = 500, regen_seen = 300;      /* fallback arc scales: highest seen */
+
+/* read by the bootloader: starts this image only if the CRC-32 at _app_end matches */
+extern uint32_t _app_end;
+__attribute__((section(".app_header"), used))
+const app_header_t app_header = { APP_MAGIC, (uint32_t)&_app_end, FW_VER };
 
 static void power_off(void) {
     ui_message(tr(S_BYE));
@@ -372,6 +378,13 @@ int main(void) {
     for (;;) {
         uint32_t now = millis();
         wdt_kick();
+        if (g_boot_req) {                       /* firmware update from the PC */
+            g_set.assist = d.assist;
+            settings_save();
+            board_backlight(0);
+            BOOT_REQ = BOOT_REQ_MAGIC;
+            system_reset();
+        }
 
         if (now - t_btn >= 10) { t_btn = now; buttons_scan(); }
 

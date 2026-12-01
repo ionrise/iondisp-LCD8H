@@ -90,6 +90,46 @@ make EXTRA_CFLAGS=-DBOARD_PINS_VERIFIED
 make flash
 ```
 
+`make` builds two images:
+
+- `build/lcd8h_full.bin`: the bootloader and the application. Install it once over SWD (`make flash` or
+  `python tools/swd_flash.py`).
+- `build/lcd8h.bin`: the application alone, with a CRC trailer. Use it for updates over the cable.
+
+## Firmware update over the cable (UART bootloader)
+
+The first 8 KB of flash hold a bootloader (`boot/boot.c`); the application starts at `0x08002000`.
+The layout and protocol are in `src/bootshare.h`. The bootloader starts the application only when its CRC-32
+matches, so an interrupted update simply leaves the display in update mode. It never writes below the
+application or into the data pages, so the settings, odometer and error log survive an update.
+
+**Adapter:** a USB-UART ("USB-TTL") stick with 3.3/5 V logic, preferably **CP2102 or CP2102N** (its pins
+tolerate 5 V), or a CH340 or FT232RL board with the jumper set to 5 V. Any of these does 115200 baud.
+
+| Display cable | Adapter |
+|---|---|
+| GND | GND |
+| TX (display to controller) | RX |
+| RX (controller to display) | TX |
+| V+ | not the adapter: battery or bench supply, display's rated voltage |
+
+Disconnect the controller while flashing, because its TX would fight the adapter on the display's RX.
+If the adapter gets no answers at all, add a 4.7–10 kΩ pull-up from its RX to its VCC: the display drives its
+TX through a transistor and may rely on the controller's pull-up.
+
+```powershell
+python tools/uart_flash.py COM5
+```
+
+(or `make uflash PORT=COM5`). The tool asks the running firmware to reboot into the bootloader, at 9600 and at
+1200 baud for Bafang mode. It switches to 115200 (falls back step by step to 19200, or use `--baud`), erases,
+writes, checks the CRC and restarts the display. If the firmware doesn't react (old firmware, or a broken
+one): switch the display off, **hold UP and press POWER**. The screen then shows FIRMWARE UPDATE. In update
+mode POWER held for 2 s switches off. With a valid application it returns to it after 2 minutes without a PC.
+
+On the AT32 board the CPU runs from a copy of the flash made at power-up. After an update the display
+switches off: switch it on again to start the new firmware. That is also when the bootloader checks the CRC.
+
 ## Features (display)
 
 - Three screens (short POWER): riding, trip statistics, motor & battery with a 60 s power graph
@@ -160,7 +200,7 @@ which also keeps the settings, odometer and error log.
   without a reset (a reset would release the power latch PA4 and switch the display off), stretches the
   watchdog to ~26 s over SWD, switches the clock back to the 8 MHz internal oscillator (MindMotion's flash
   algorithm fails at 72 MHz), erases, programs, verifies and only then resets.
-- Flash with `make flash`, then `python -m pyocd cmd -t mm32f103rbt -c "compare 0x08000000 build/lcd8h.bin"` to verify.
+- Flash with `make flash`, then `python -m pyocd cmd -t mm32f103rbt -c "compare 0x08000000 build/lcd8h_full.bin"` to verify.
 
 First run, with placeholder pins: the firmware boots, SysTick runs at exactly 1 ms (so F_CPU = 8 MHz is right),
 settings load, UART1 is configured, and SWD stays alive. `g_lcd_id` reads `0xD3D3D3`, meaning the LCD data

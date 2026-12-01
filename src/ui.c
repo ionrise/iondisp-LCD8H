@@ -168,10 +168,6 @@ static void main_static(void) {
     ring_draw(&RM, 0, RM.nseg, col_motor, &a);
     arc_lit = 0; arc_regen = 0; rid_lit = 0; rid_shown = 0;
     font_draw_box(190, 238 - font_s.ascent, 100, u_spd(), &font_s, C_LABEL, C_BG, 2);
-    /* battery outline */
-    ui_rrect(44, 39, 18, 9, 2, C_LABEL);
-    ui_rrect(30, 46, 46, 138, 7, C_LABEL);
-    ui_rrect(33, 49, 40, 132, 5, C_BG);
 }
 
 static void draw_arcs(const ui_data_t *d) {
@@ -229,16 +225,14 @@ static void draw_main(const ui_data_t *d) {
         }
     }
 
-    /* battery: 5 cells + % */
-    uint8_t pct = d->batt_pct;
-    int lit = (pct + 19) / 20;
-    uint16_t bc = pct > 50 ? C_GREEN : pct > 20 ? C_YELLOW : C_RED;
-    snprintf(key, sizeof key, "%d%04x", lit, bc);
-    if (changed(2, key))
-        for (int i = 0; i < 5; i++)
-            ui_rrect(36, 178 - (i + 1) * 22 - i * 4, 34, 22, 2, i < lit ? bc : C_TRACK);
+    /* battery: big percent at the top left, where the arc leaves room for "100%";
+     * yellow from 20 %, red from 10 % */
+    uint8_t pct = d->batt_pct > 100 ? 100 : d->batt_pct;
+    uint16_t bc = pct > 20 ? C_WHITE : pct > 10 ? C_YELLOW : C_RED;
     snprintf(s, sizeof s, "%u", pct);
-    vu(3, 6, 94, 222, 2, s, "%", C_WHITE, C_LABEL);
+    snprintf(key, sizeof key, "%s%04x", s, bc);
+    if (changed(2, key))
+        ui_vu(4, 132, 20, 72, 68, 0, s, "%", &font_a, &font_s, bc, C_LABEL, 2);
 
     /* assist: number (or walk icon) and a ladder of levels */
     snprintf(key, sizeof key, "%u%u", d->walk, d->assist);

@@ -8,10 +8,12 @@
 #include "system.h"
 #include "ionlink.h"
 #include "bafang.h"
+#include "bootshare.h"
 
 volatile kt_rx_t g_kt_rx;
 volatile uint8_t g_uart_ion;     /* 1 = bytes go to the IONRISE receiver, 0 = KT protocol */
 volatile uint8_t g_uart_bafang;  /* 1 = bytes go to the Bafang receiver */
+volatile uint8_t g_boot_req;     /* the PC sent BOOT_ENTER_SEQ: main() reboots into the bootloader */
 
 static uint8_t rx_buf[12];
 static uint8_t rx_pos;
@@ -71,6 +73,9 @@ static void parse_frame(const uint8_t *b) {
 }
 
 static void rx_char(uint8_t c) {
+    static uint8_t seq;
+    if (c == (uint8_t)BOOT_ENTER_SEQ[seq]) { if (++seq == BOOT_ENTER_LEN) { g_boot_req = 1; seq = 0; } }
+    else seq = c == (uint8_t)BOOT_ENTER_SEQ[0];
     if (g_uart_ion) { ionlink_rx_byte(c); return; }
     if (g_uart_bafang) { bafang_rx_byte(c); return; }
     if (rx_pos == 0 && c != 0x41) return;         /* hunt for header */

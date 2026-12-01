@@ -1,11 +1,15 @@
 /* Cortex-M3 startup for MM32F103RB: vector table, .data/.bss init. */
 #include <stdint.h>
+#include "mm32f103.h"
 #pragma GCC diagnostic ignored "-Woverride-init"  /* default fill, then specific IRQs */
 
 extern uint32_t _sidata, _sdata, _edata, _sbss, _ebss, _estack;
 int main(void);
 
+extern void (*const vector_table[])(void);
+
 void Reset_Handler(void) {
+    SCB_VTOR = (uint32_t)vector_table;     /* the application sits behind the bootloader */
     uint32_t *src = &_sidata, *dst = &_sdata;
     while (dst < &_edata) *dst++ = *src++;
     for (dst = &_sbss; dst < &_ebss;) *dst++ = 0;

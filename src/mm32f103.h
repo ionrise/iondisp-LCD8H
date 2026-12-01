@@ -150,6 +150,7 @@ typedef struct { __IO uint32_t CTRL, LOAD, VAL, CALIB; } SysTick_TypeDef;
 #define SysTick ((SysTick_TypeDef *)0xE000E010UL)
 #define NVIC_ISER ((__IO uint32_t *)0xE000E100UL)
 #define SCB_AIRCR (*(__IO uint32_t *)0xE000ED0CUL)
+#define SCB_VTOR  (*(__IO uint32_t *)0xE000ED08UL)
 
 #define UART1_IRQn 37
 #define UART2_IRQn 38

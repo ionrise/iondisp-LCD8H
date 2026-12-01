@@ -1,4 +1,4 @@
-"""Flash build/lcd8h.bin over SWD without a vendor flash algorithm, for both chips seen in KT-LCD8H
+"""Flash build/lcd8h_full.bin (bootloader + application) over SWD without a vendor flash algorithm, for both chips seen in KT-LCD8H
 displays (MM32F103 and the Cortex-M4 one, see src/mm32f103.h). Both have the STM32F1-style FLASH block.
 
     python tools/swd_flash.py [seconds] [bin]       (switch the display on, POWER held, while it runs)
@@ -33,7 +33,7 @@ def say(*a):
 
 def main():
     secs = float(sys.argv[1]) if len(sys.argv) > 1 else 30.0
-    path = sys.argv[2] if len(sys.argv) > 2 else "build/lcd8h.bin"
+    path = sys.argv[2] if len(sys.argv) > 2 else "build/lcd8h_full.bin"
     img = open(path, "rb").read()
     img += b"\xff" * (-len(img) % 4)
     devs = STLinkUSBInterface.get_all_connected_devices()

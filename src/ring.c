@@ -98,17 +98,18 @@ void ring_draw(const ring_t *r, int from, int to, ring_color_fn fn, const void *
         uint16_t col = fn(k, ctx);
         uint16_t pal[4] = {0, rgb_mix(col, 0, 1), rgb_mix(col, 0, 2), col};
         for (int y = y0; y <= y1; y++) {
-            int rs = -1, n = 0;
+            int rs = 0, n = 0;                                   /* x is relative to the centre: may be < 0 */
             for (int x = x0; x <= x1 + 1; x++) {
                 int c = x <= x1 ? cover(r, 2 * x + 1, 2 * y + 1, ax, ay, bx, by, first, last) : 0;
-                if (c && n < (int)(sizeof run / sizeof run[0])) {
-                    if (rs < 0) rs = x;
+                if (c) {
+                    if (!n) rs = x;
                     run[n++] = pal[c];
-                } else if (rs >= 0) {
+                }
+                if (n && (!c || n == (int)(sizeof run / sizeof run[0]))) {
                     lcd_stream_begin(r->cx + rs, r->cy + y, n, 1);
                     for (int i = 0; i < n; i++) lcd_stream_pixel(run[i]);
                     lcd_stream_end();
-                    rs = -1; n = 0;
+                    n = 0;
                 }
             }
         }
