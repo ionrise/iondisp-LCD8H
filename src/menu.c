@@ -38,7 +38,7 @@ volatile uint8_t menu_trip_reset;
 uint8_t g_torque_seen;          /* set by main.c when the controller reports a torque sensor */
 
 enum { K_DISP, K_CTRL, K_ROLE, K_LEVEL, K_ACT, K_INFO, K_LOG };
-enum { A_IMPORT, A_HALL, A_REBOOT, A_CLEAR, A_TRIP, A_DISP_RESET, A_CLEAR_LOG, A_HEADER, A_LOGHDR };
+enum { A_IMPORT, A_HALL, A_MOTOR, A_REBOOT, A_CLEAR, A_TRIP, A_DISP_RESET, A_CLEAR_LOG, A_HEADER, A_LOGHDR };
 enum { V_NUM, V_UNITS, V_PROTO, V_AUTOOFF, V_LANG, V_DIGITS, V_DIG1 };   /* V_DIG1: digits, 1 decimal */
 
 typedef struct { const char *name; void *ptr; uint8_t size; int32_t min, max, step; const char *unit; uint8_t view; } disp_t;
@@ -70,7 +70,7 @@ static const disp_t D[] = {
 #define D_KT_FIRST 7
 #define D_KT_LAST  21
 
-static const char *const act_name[] = {"IMPORT CTRL", "HALL DETECT", "CTRL REBOOT", "CLEAR ERRORS",
+static const char *const act_name[] = {"IMPORT CTRL", "HALL DETECT", "MOTOR DETECT", "CTRL REBOOT", "CLEAR ERRORS",
                                        "TRIP RESET", "DISPLAY RESET", "CLEAR LOG", "- CONTROLLER -", ""};
 static const char *const role_name[] = {"", "SPEED LIM", "WHEEL", "BATT CUR", "PHASE CUR", "REGEN CUR",
                                         "THROTTLE", "LEGAL MODE"};
@@ -78,7 +78,11 @@ static const char *const role_name[] = {"", "SPEED LIM", "WHEEL", "BATT CUR", "P
 typedef struct { uint8_t kind, idx; } entry_t;
 static entry_t E[170];
 static uint8_t n_entries, sel, page_adv, ctrl_dirty, disp_dirty, editing, wait_release;
-static uint8_t hall_confirm;
+static uint8_t confirm_act;             /* ION_ACT_HALL_DETECT / MOTOR_DETECT waiting for confirmation */
+static uint8_t prog_act;                /* the action running: progress screen */
+static uint8_t prog_busy_seen, prog_imported;
+static uint16_t prog_shown;
+static uint32_t prog_t0;
 /* digit editor */
 static uint8_t dig_on, dig_n, dig_dec, dig_pos;
 static int32_t dig_val, dig_min, dig_max;
@@ -131,6 +135,7 @@ static void build(void) {
         for (uint8_t i = 0; i < L->count; i++) add(K_CTRL, i);
         add(K_ACT, A_IMPORT);
         if (ionlink_caps() & ION_CAP_HALL_DETECT) add(K_ACT, A_HALL);
+        if (ionlink_caps() & ION_CAP_MOTOR_DETECT) add(K_ACT, A_MOTOR);
         add(K_ACT, A_CLEAR);
         add(K_ACT, A_REBOOT);
     }
@@ -430,24 +435,78 @@ static void dig_change(int dir) {
 }
 
 static void hall_draw(void) {
+    uint8_t motor = confirm_act == ION_ACT_MOTOR_DETECT;
     lcd_clear(C_BLACK);
     icon_draw(26, 18, IC_WARN_BIG, C_YELLOW, C_BLACK);
-    font_draw(84, 56 - font_m.ascent, tr(S_HALL_TITLE), &font_m, C_YELLOW, C_BLACK);
+    font_draw(84, 56 - font_m.ascent, tr(motor ? S_MOTOR_TITLE : S_HALL_TITLE), &font_m, C_YELLOW, C_BLACK);
     icon_draw(20, 78, IC_BIKE, C_LBL, C_BLACK);
     font_draw(296, 120 - font_m.ascent, tr(S_HALL_1), &font_m, C_WHITE, C_BLACK);
     font_draw(296, 150 - font_m.ascent, tr(S_HALL_2), &font_m, C_WHITE, C_BLACK);
     font_draw(296, 180 - font_m.ascent, tr(S_HALL_3), &font_m, C_WHITE, C_BLACK);
-    font_draw(296, 212 - font_s.ascent, tr(S_HALL_4), &font_s, C_LBL, C_BLACK);
+    font_draw(296, 212 - font_s.ascent, tr(motor ? S_MOTOR_4 : S_HALL_4), &font_s, C_LBL, C_BLACK);
+    font_draw(296, 238 - font_s.ascent, tr(S_BRAKE_ABORT), &font_s, C_LBL, C_BLACK);
     icon_draw(20, 272, IC_KEY_PW, C_GREEN, C_BLACK);
     font_draw(58, 292 - font_s.ascent, tr(S_START), &font_s, C_GREEN, C_BLACK);
     icon_draw(186, 272, IC_KEY_DN, C_LBL, C_BLACK);
     font_draw(224, 292 - font_s.ascent, tr(S_BACK), &font_s, C_LBL, C_BLACK);
 }
 
+/* progress of a hall / motor detect: bar from the telemetry while the controller is BUSY, then the result.
+ * After a motor detect the controller uses the measured observer values; the next sync copies its block into the
+ * profile, so the display keeps them (and pushes them again after a controller reset). */
+static void prog_draw(uint8_t v, uint8_t busy) {
+    lcd_clear(C_BLACK);
+    uint8_t motor = prog_act == ION_ACT_MOTOR_DETECT;
+    font_draw(24, 56 - font_m.ascent, tr(motor ? S_MOTOR_TITLE : S_HALL_TITLE), &font_m, C_WHITE, C_BLACK);
+    if (busy) {
+        char s[8];
+        snprintf(s, sizeof s, "%u %%", v);
+        font_draw_box(0, 150 - font_v.ascent, LCD_WIDTH, s, &font_v, C_CYAN, C_BLACK, 2);
+        ui_rrect(40, 176, 400, 22, 6, C_DIM);
+        if (v) ui_rrect(40, 176, 4 * (v > 100 ? 100 : v), 22, 6, C_CYAN);
+        font_draw_box(0, 240 - font_s.ascent, LCD_WIDTH, tr(S_RUNNING), &font_s, C_LBL, C_BLACK, 2);
+        font_draw_box(0, 292 - font_s.ascent, LCD_WIDTH, tr(S_BRAKE_ABORT), &font_s, C_LBL, C_BLACK, 2);
+        return;
+    }
+    int ok = v == ION_PROG_OK;
+    const char *t = v == 0xEF ? tr(S_NO_ANSWER) : ok ? tr(S_DONE) : tr(S_FAILED);
+    font_draw_box(0, 165 - font_m.ascent, LCD_WIDTH, t, &font_m, ok ? C_GREEN : C_RED, C_BLACK, 2);
+    font_draw_box(0, 292 - font_s.ascent, LCD_WIDTH, tr(S_ANY_KEY), &font_s, C_LBL, C_BLACK, 2);
+}
+
+static uint8_t prog_handle(void) {
+    const ion_telem_t *t = ionlink_telem();
+    uint8_t busy = (t->status & ION_ST_BUSY) != 0, v;
+    if (busy) prog_busy_seen = 1;
+    if (busy) v = t->progress > 100 ? 100 : t->progress;
+    else if (prog_busy_seen) v = t->progress == ION_PROG_FAILED ? ION_PROG_FAILED : ION_PROG_OK;  /* old controller: 0 = done */
+    else if (millis() - prog_t0 > 3000) v = 0xEF;          /* never started */
+    else v = 0, busy = 1;                                 /* waiting for the first BUSY telemetry */
+    if (!busy && v == ION_PROG_OK && prog_act == ION_ACT_MOTOR_DETECT && !prog_imported) {
+        prog_imported = 1;
+        ionlink_import();
+    }
+    uint16_t key = (uint16_t)(busy << 8 | v);
+    if (key != prog_shown) { prog_shown = key; prog_draw(v, busy); }
+    uint8_t ep = buttons_event(BTN_POWER), eu = buttons_event(BTN_UP), ed = buttons_event(BTN_DOWN);
+    if (!busy && (ep || eu || ed)) { prog_act = 0; list_redraw(); }
+    return 1;
+}
+
+#ifdef UISIM
+void menu_sim_detect(uint8_t act, uint8_t stage) {
+    if (stage == 0) { confirm_act = act; hall_draw(); confirm_act = 0; return; }
+    prog_act = act;
+    prog_draw(stage == 1 ? 40 : stage == 2 ? ION_PROG_OK : ION_PROG_FAILED, stage == 1);
+    prog_act = 0;
+}
+#endif
+
 static void run_action(uint8_t a) {
     switch (a) {
     case A_IMPORT:     ionlink_import(); break;
-    case A_HALL:       hall_confirm = 1; hall_draw(); break;     /* wheel must be lifted: confirm first */
+    case A_HALL:       confirm_act = ION_ACT_HALL_DETECT; hall_draw(); break;   /* wheel must be lifted: confirm first */
+    case A_MOTOR:      confirm_act = ION_ACT_MOTOR_DETECT; hall_draw(); break;
     case A_CLEAR:      ionlink_action(ION_ACT_CLEAR_ERRORS); break;
     case A_REBOOT:     ionlink_action(ION_ACT_REBOOT); break;
     case A_TRIP:       menu_trip_reset = 1; break;
@@ -465,11 +524,17 @@ static void move(int dir) {
 uint8_t menu_handle(uint32_t dt) {
     int up = buttons_held(BTN_UP), dn = buttons_held(BTN_DOWN);
 
-    if (hall_confirm) {
+    if (prog_act) return prog_handle();
+    if (confirm_act) {
         uint8_t ep = buttons_event(BTN_POWER), ed = buttons_event(BTN_DOWN);
         (void)buttons_event(BTN_UP);
-        if (ep == EV_CLICK) { ionlink_action(ION_ACT_HALL_DETECT); hall_confirm = 0; list_redraw(); }
-        else if (ed == EV_CLICK || ep == EV_LONG) { hall_confirm = 0; list_redraw(); }
+        if (ep == EV_CLICK) {
+            ionlink_action(confirm_act);
+            prog_act = confirm_act; prog_t0 = millis(); prog_busy_seen = 0; prog_shown = 0xFFFF; prog_imported = 0;
+            confirm_act = 0;
+            lcd_clear(C_BLACK);
+        }
+        else if (ed == EV_CLICK || ep == EV_LONG) { confirm_act = 0; list_redraw(); }
         return 1;
     }
     if (dig_on) {
@@ -515,6 +580,6 @@ uint8_t menu_handle(uint32_t dt) {
             else if (E[sel].kind != K_ROLE || role_desc(E[sel].idx)) editing = 1;
         }
     }
-    if (!hall_confirm && !dig_on) draw();
+    if (!confirm_act && !prog_act && !dig_on) draw();
     return 1;
 }

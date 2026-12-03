@@ -324,6 +324,7 @@ static void handle_resp(uint32_t now) {
         tel.status = ion_get16(p + ION_TR_STATUS);
         tel.errors = ion_get16(p + ION_TR_ERRORS);
         tel.error_code = p[ION_TR_ERROR_CODE];
+        tel.progress = p[ION_TR_PROGRESS];
         comm_ok = 1;
         t_last_tel = now;
         return;

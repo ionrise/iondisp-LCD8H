@@ -17,6 +17,7 @@ typedef struct {
     uint8_t  assist_used, duty;
     uint16_t status, errors;
     uint8_t  error_code;
+    uint8_t  progress;        /* action: 0..100 % while ION_ST_BUSY, else ION_PROG_* (0 = none) */
 } ion_telem_t;
 
 enum { IL_OFF, IL_HELLO, IL_AUTH, IL_READ, IL_PUSH, IL_APPLY, IL_RUN };

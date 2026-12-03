@@ -15,6 +15,7 @@
 #include "lang.h"
 #include "errlog.h"
 #include "ionlink.h"
+#include "ionproto.h"
 #include "ion_desc.h"
 #include "buttons.h"
 
@@ -84,7 +85,10 @@ uint8_t ionlink_ever_linked(void) { return 1; }
 uint8_t ionlink_family(void) { return 1; }
 uint16_t ionlink_fw_version(void) { return 0x0203; }
 uint8_t ionlink_source(void) { return 3; }
-uint16_t ionlink_caps(void) { return 0x0015; }
+uint16_t ionlink_caps(void) { return 0x0415; }
+static ion_telem_t sim_tel;
+volatile uint32_t g_ms;
+const ion_telem_t *ionlink_telem(void) { return &sim_tel; }
 void ionlink_profile_changed(void) {}
 void ionlink_import(void) {}
 void ionlink_action(uint8_t a) { (void)a; }
@@ -145,6 +149,11 @@ static void screens(const char *lang) {
     ui_next_screen();
     menu_enter(); for (int i = 0; i < 2; i++) { ev[BTN_DOWN] = EV_CLICK; menu_handle(150); }
     { char n[48]; snprintf(n, sizeof n, "%s_6_menu", lang); save(n); }
+    static const char *const st[] = {"7a_motor_confirm", "7b_motor_running", "7c_motor_done", "7d_motor_failed"};
+    for (int k = 0; k < 4; k++) {
+        menu_sim_detect(ION_ACT_MOTOR_DETECT, (uint8_t)k);
+        char n[48]; snprintf(n, sizeof n, "%s_%s", lang, st[k]); save(n);
+    }
 }
 
 int main(void) {

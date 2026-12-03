@@ -69,7 +69,7 @@ sim-kt: | build
 # ---- screens rendered on the PC (real ui.c / menu.c / fonts) -> build/ui_*.png ----
 UISIM_SRC = sim/uisim.c src/ui.c src/menu.c src/font.c src/ring.c src/lang.c src/ride.c src/ion_desc.c
 uisim: | build
-	$(HOSTCC) -O1 -w -Iprotocol -Isrc $(UISIM_SRC) -o build/uisim.exe
+	$(HOSTCC) -O1 -w -DUISIM -Iprotocol -Isrc $(UISIM_SRC) -o build/uisim.exe
 	./build/uisim.exe
 	python tools/ppm2png.py build
 .PHONY: uisim
