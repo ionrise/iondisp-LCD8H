@@ -178,6 +178,11 @@ uint32_t ion_crc32(const uint8_t *p, uint32_t n) {   /* IEEE 802.3, as zlib.crc3
 
 void ion_layout_seal(const ion_layout_t *L, uint8_t *b) {
     if (L->layout_id == 1) {
+        /* TEMP WIRE (flag bit 8) needs an NTC pullup: the controller refuses the whole block with 0 Ω
+         * (settings_plausible). The menu lets the flag go ON before the pullup is set: the setup app's 3000 Ω */
+        if ((b[9] & 1) && (int32_t)((uint32_t)b[132] | (uint32_t)b[133] << 8 | (uint32_t)b[134] << 16 | (uint32_t)b[135] << 24) < 1) {
+            b[132] = 3000 & 0xFF; b[133] = 3000 >> 8; b[134] = 0; b[135] = 0;
+        }
         uint32_t c = ion_crc32(b, 252);
         b[252] = (uint8_t)c; b[253] = (uint8_t)(c >> 8); b[254] = (uint8_t)(c >> 16); b[255] = (uint8_t)(c >> 24);
     } else if (L->layout_id == 2) {

@@ -432,6 +432,12 @@ uint8_t ionlink_family(void) { return c_family; }
 uint16_t ionlink_fw_version(void) { return c_fwver; }
 uint8_t ionlink_source(void) { return c_source; }
 
+/* full-charge pack voltage the controller is set up for (EBiCS battery_voltage_max), mV; 0 = unknown */
+uint32_t ionlink_batt_full_mv(void) {
+    if (state != IL_RUN || c_layout != ION_LAYOUT_EBICS_V1 || c_size != 256) return 0;
+    return ion_get32(ctrl_blk + 32);
+}
+
 void ionlink_profile_changed(void) {
     const ion_layout_t *L = ionlink_layout();
     if (L) ion_layout_seal(L, g_profile.data);

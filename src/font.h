@@ -13,7 +13,7 @@ typedef struct {
     const uint8_t *bits;
 } font_t;
 
-extern const font_t font_s, font_m;                       /* text: 18 px, 26 px */
+extern const font_t font_xs, font_s, font_m;              /* text: 13 px (labels), 18 px, 26 px */
 extern const font_t font_v, font_a, font_dec, font_sp3, font_sp2;   /* numbers (digit sets) */
 
 /* draw UTF-8 text with the cell's top at y, returns the x after the last glyph */

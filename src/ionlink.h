@@ -50,6 +50,7 @@ uint8_t  ionlink_settings_rejected(void);
 uint16_t ionlink_caps(void);
 uint8_t  ionlink_family(void);
 uint16_t ionlink_fw_version(void);
+uint32_t ionlink_batt_full_mv(void);           /* controller's full-charge voltage, mV, 0 unknown */
 uint8_t  ionlink_source(void);                   /* ION_SRC_* from HELLO */
 
 /* controller settings profile */

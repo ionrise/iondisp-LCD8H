@@ -18,10 +18,11 @@ CZ = "ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž"
 ASCII = "".join(chr(c) for c in range(32, 127))
 DIG = "0123456789"
 FONTS = [  # name, pixel size, weight, characters, crop to ink
+    ("font_xs",  13, 600, ASCII + CZ + "°×·", False),     # labels of the extra screens
     ("font_s",   18, 500, ASCII + CZ + "°×·", False),
     ("font_m",   26, 600, ASCII + CZ + "°×·", False),
     ("font_v",   32, 700, DIG + " .,:-+%/°", True),      # values
-    ("font_a",   64, 700, DIG, True),                    # assist level
+    ("font_a",   64, 700, DIG + ":", True),              # assist level, big values, riding time
     ("font_dec", 56, 700, DIG + ".,", True),             # speed tenths
     ("font_sp3", 96, 700, DIG, True),                    # speed 100..655, digit editor
     ("font_sp2", 116, 700, DIG, True),                   # speed 0..99

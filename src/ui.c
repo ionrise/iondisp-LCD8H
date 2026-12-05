@@ -2,9 +2,11 @@
  * ui.c - screens (480x320 landscape), anti-aliased Roboto text and icons, Czech / English.
  *   SCR_MAIN : power / regen arc around the speed, rider power (inner arc), battery, assist,
  *              trip, range, consumption (the active fault replaces the bottom line, once, in red)
- *   SCR_TRIP : average / peak speed, cadence, rider power; ride time, energy, total distance
- *   SCR_LIVE : power history (motor up, regen down, rider line) and live controller values
- *   SCR_BATT : energy left, charge used, range per assist level, voltages
+ *   SCR_POWER: rider power, assist ratio, rider peak; you vs motor over the last 60 s; cadence
+ *   SCR_RIDE : riding time, total distance, speed over the trip; average / max speed, energy
+ *   SCR_BATT : charge ring with the energy left, range per assist level, voltages, charge used
+ *   SCR_MOTOR: ring gauges of the controller's live values (only those it reports; skipped if none)
+ * ui_bye() is the ride summary at switch-off. No value is shown on two screens.
  * Values the controller does not report are not shown at all (no "--"). Short POWER press
  * switches the screen (main.c). Every value is redrawn only when its text changes.
  */
@@ -26,8 +28,6 @@
 #define C_DIM2     RGB565(55, 55, 55)
 #define C_RIDER    RGB565(235, 235, 235)
 #define C_RTRACK   RGB565(24, 24, 24)
-#define C_BATTFILL RGB565(24, 120, 40)
-#define C_REGENBAR RGB565(20, 150, 45)
 #define C_HINT     RGB565(110, 110, 110)
 
 #define NF 40
@@ -36,6 +36,7 @@ static char cache[NF][28];               /* last text per field, redraw only on 
 static int16_t pwr_hist[60], rid_hist[60];
 static uint8_t pwr_pos, graph_dirty;
 static uint8_t layout_key;               /* which optional rows / tiles the screen was built with */
+static ui_data_t ld;                     /* last data: the static parts of a screen are built from it */
 
 static int changed(int id, const char *key) {
     if (!strcmp(cache[id], key)) return 0;
@@ -139,7 +140,13 @@ void ui_message(const char *msg) {
 }
 
 int ui_screen_for_sim(void) { return screen; }
-void ui_next_screen(void) { screen = (uint8_t)((screen + 1) % SCR_COUNT); ui_full_redraw(); }
+static uint8_t mo_list(const ui_data_t *d, uint8_t *out);
+void ui_next_screen(void) {
+    uint8_t t[8];
+    screen = (uint8_t)((screen + 1) % SCR_COUNT);
+    if (screen == SCR_MOTOR && !mo_list(&ld, t)) screen = SCR_MAIN;   /* nothing to show */
+    ui_full_redraw();
+}
 
 void ui_power_sample(int16_t w, int16_t rw) {
     pwr_hist[pwr_pos] = w;
@@ -161,7 +168,6 @@ static uint16_t col_motor(int k, const void *c) {
     return a->regen ? C_GREEN : k < 90 ? C_ORANGE : C_RED;
 }
 static uint16_t col_rider(int k, const void *c) { return k < ((const arc_ctx_t *)c)->lit ? C_RIDER : C_RTRACK; }
-static uint16_t col_cyan(int k, const void *c) { return k < ((const arc_ctx_t *)c)->lit ? C_CYAN : C_TRACK; }
 
 static void main_static(void) {
     arc_ctx_t a = {0, 0};
@@ -286,259 +292,368 @@ static void draw_main(const ui_data_t *d) {
     }
 }
 
-/* =============== trip screen =============== */
-static uint8_t trip_rows(void) {
+/* =============== pieces shared by the extra screens =============== */
+#define C_RGREY  RGB565(200, 200, 200)        /* rider's share in the power chart */
+#define C_RFILL  RGB565(18, 56, 74)           /* area under the speed line */
+#define ROW_LBL  266                          /* bottom row: label and value baselines */
+#define ROW_VAL  300
+
+static uint8_t ca[440], cb[440], cc[440];     /* per column values of the charts */
+
+/* small label: align 0 left, 1 right (x = right edge), 2 centred */
+static void lbl(int x, int base, const char *s, uint8_t align, uint16_t c) {
+    int w = font_width(s, &font_xs);
+    font_draw(align == 0 ? x : align == 1 ? x - w : x - w / 2, base - font_xs.ascent, s, &font_xs, c, C_BG);
+}
+
+/* value + unit in any two fonts, redrawn only when the text changes */
+static void bigv(int id, int x0, int w, int base, uint8_t align, const char *val, const char *unit,
+                 const font_t *fv, const font_t *fu, uint16_t cv, uint16_t cu) {
+    char key[28];
+    snprintf(key, sizeof key, "%s|%s|%04x", val, unit, cv);
+    if (!changed(id, key)) return;
+    int b1 = base - fv->ascent + fv->height, b2 = base - fu->ascent + fu->height;
+    ui_vu(x0, w, base - fv->ascent, b1 > b2 ? b1 : b2, base, align, val, unit, fv, fu, cv, cu, 4);
+}
+
+/* bottom row of up to 4 values, columns of equal width */
+typedef struct { int label; char val[14]; const char *unit; uint16_t c; } cell_t;
+static void row_labels(const cell_t *v, int n) {
+    for (int i = 0; i < n; i++) lbl(LCD_WIDTH * (2 * i + 1) / (2 * n), ROW_LBL, tr(v[i].label), 2, C_LABEL);
+}
+static void row_values(int id0, const cell_t *v, int n) {
+    int cw = LCD_WIDTH / n;
+    for (int i = 0; i < n; i++) vu(id0 + i, i * cw + 2, cw - 4, ROW_VAL, 2, v[i].val, v[i].unit, v[i].c, C_LABEL);
+}
+
+static void hms(char *o, int n, uint32_t s) {
+    snprintf(o, n, "%lu:%02lu:%02lu", (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
+}
+
+/* =============== power: you vs motor =============== */
+static int has_rider(const ui_data_t *d) { return d->rider_w >= 0; }
+static int has_cad(const ui_data_t *d) { return d->cadence != 255; }
+static int pw_top(const ui_data_t *d) { return has_rider(d) ? 108 : 34; }
+static int pw_bot(const ui_data_t *d) { return has_cad(d) ? 222 : 280; }
+static uint8_t pw_key(const ui_data_t *d) { return (uint8_t)(0x80 | has_rider(d) | has_cad(d) << 1); }
+
+static int pw_row(const ui_data_t *d, cell_t *v) {
     const ride_t *r = ride_get();
-    return (uint8_t)(1 + (r->has_cadence ? 1 : 0) + (r->has_rider ? 1 : 0));
-}
-
-static void trip_static(void) {
-    icon_draw(170, 28, IC_AVG, C_LABEL, C_BG);
-    icon_draw(334, 28, IC_PEAK, C_LABEL, C_BG);
-    const ride_t *r = ride_get();
-    int y = 62;
-    icon_draw(22, y, IC_GAUGE, C_LABEL, C_BG); y += 52;
-    if (r->has_cadence) { icon_draw(22, y, IC_CRANK, C_CYAN, C_BG); y += 52; }
-    if (r->has_rider) { icon_draw(22, y, IC_RIDER, C_RIDER, C_BG); y += 52; }
-    y += 4;
-    icon_draw(22, y, IC_CLOCK, C_LABEL, C_BG);
-    icon_draw(262, y, IC_ENERGY, C_ORANGE, C_BG);
-    icon_draw(20, y + 56, IC_TOTAL, C_LABEL, C_BG);
-    layout_key = trip_rows();
-}
-
-static void trip_row(int id, int y, const char *a, const char *b, const char *u) {
-    char k[28];
-    snprintf(k, sizeof k, "%s|%s|%s", a, b, u);
-    if (!changed(id, k)) return;
-    int base = y + 30, top = base - font_v.ascent, bot = base - font_s.ascent + font_s.height;
-    ui_vu(70, 130, top, bot, base, 1, a, "", &font_v, &font_s, C_WHITE, C_LABEL, 0);
-    ui_vu(220, 144, top, bot, base, 1, b, "", &font_v, &font_s, C_WHITE, C_LABEL, 0);
-    font_draw_box(376, base - font_s.ascent, 100, u, &font_s, C_LABEL, C_BG, 0);
-}
-
-static void draw_trip(const ui_data_t *d) {
-    const ride_t *r = ride_get();
-    char a[16], b[16];
-    if (trip_rows() != layout_key) { ui_full_redraw(); return; }
-    int y = 62;
-    dec1(a, sizeof a, spd_unit(r->avg_x10)); dec1(b, sizeof b, spd_unit(r->max_x10));
-    trip_row(0, y, a, b, u_spd()); y += 52;
-    if (r->has_cadence) {
-        snprintf(a, sizeof a, "%u", r->cad_avg); snprintf(b, sizeof b, "%u", r->cad_max);
-        trip_row(1, y, a, b, "rpm"); y += 52;
-    }
-    if (r->has_rider) {
-        snprintf(a, sizeof a, "%u", r->rider_avg_w); snprintf(b, sizeof b, "%u", r->rider_max_w);
-        trip_row(2, y, a, b, "W"); y += 52;
-    }
-    y += 4;
-    snprintf(a, sizeof a, "%lu:%02lu:%02lu", (unsigned long)(r->moving_s / 3600), (unsigned long)(r->moving_s / 60 % 60),
-             (unsigned long)(r->moving_s % 60));
-    vu(3, 64, 190, y + 30, 0, a, "", C_WHITE, C_LABEL);
-    snprintf(a, sizeof a, "%ld", (long)(r->wh_x10 / 10));
-    vu(4, 300, 176, y + 30, 0, a, "Wh", C_WHITE, C_LABEL);
-    thousands(a, sizeof a, (uint32_t)dist_unit(d->odo_m) / 1000u);
-    vu(5, 64, 300, y + 82, 0, a, u_dist(), C_LABEL, C_LABEL);
-}
-
-/* =============== live screen =============== */
-enum { T_AMP, T_PHASE, T_CAD, T_TORQUE, T_RIDER, T_ASSIST, T_MTEMP, T_CTEMP, T_THROTTLE, T_N };
-static uint8_t tiles[T_N], n_tiles;
-static int g_top, g_h;
-
-static uint8_t live_tiles(const ui_data_t *d, uint8_t *out) {
-    uint8_t n = 0;
-    if (d->batt_dA != INT16_MIN) out[n++] = T_AMP;
-    if (d->phase_dA != INT16_MIN) out[n++] = T_PHASE;
-    if (d->cadence != 255) out[n++] = T_CAD;
-    if (d->torque_dnm >= 0) out[n++] = T_TORQUE;
-    if (d->rider_w >= 0) out[n++] = T_RIDER;
-    if (d->has_assist_used) out[n++] = T_ASSIST;
-    if (d->motor_temp_c != -128) out[n++] = T_MTEMP;
-    if (d->ctrl_temp_c != -128) out[n++] = T_CTEMP;
-    if (d->throttle != 255) out[n++] = T_THROTTLE;
+    int n = 0;
+    if (!has_cad(d)) return 0;
+    v[n].label = S_L_CAD;     snprintf(v[n].val, 14, "%u", d->cadence);   v[n].unit = "rpm"; v[n++].c = C_CYAN;
+    v[n].label = S_L_CAD_AVG; snprintf(v[n].val, 14, "%u", r->cad_avg);   v[n].unit = "rpm"; v[n++].c = C_WHITE;
+    v[n].label = S_L_CAD_MAX; snprintf(v[n].val, 14, "%u", r->cad_max);   v[n].unit = "rpm"; v[n++].c = C_WHITE;
+    if (has_rider(d)) { v[n].label = S_L_YOU_AVG; snprintf(v[n].val, 14, "%u", r->rider_avg_w); v[n].unit = "W"; v[n++].c = C_RIDER; }
     return n;
 }
-static uint8_t tiles_key(const uint8_t *t, uint8_t n) { uint8_t k = n; for (uint8_t i = 0; i < n; i++) k = (uint8_t)(k * 3 + t[i]); return k; }
 
-static void live_static(const ui_data_t *d) {
-    n_tiles = live_tiles(d, tiles);
-    layout_key = tiles_key(tiles, n_tiles);
-    int rows = (n_tiles + 2) / 3;
-    g_top = 26;
-    g_h = (LCD_HEIGHT - 4 - rows * 64) - 8 - g_top;
-    for (uint8_t i = 0; i < n_tiles; i++) {
-        int x = 16 + (i % 3) * 158, y = LCD_HEIGHT - 4 - rows * 64 + (i / 3) * 64;
-        switch (tiles[i]) {
-        case T_AMP:      icon_draw(x, y + 8, IC_AMP, C_LABEL, C_BG); break;
-        case T_PHASE:    icon_draw(x, y + 8, IC_SINE, C_CYAN, C_BG); break;
-        case T_CAD:      icon_draw(x, y + 8, IC_CRANK, C_CYAN, C_BG); break;
-        case T_TORQUE:   icon_draw(x, y + 8, IC_TORQUE, C_RIDER, C_BG); break;
-        case T_RIDER:    icon_draw(x, y + 8, IC_RIDER, C_RIDER, C_BG); break;
-        case T_THROTTLE: icon_draw(x, y + 8, IC_THROTTLE, C_LABEL, C_BG); break;
-        case T_MTEMP: case T_CTEMP:
-            font_draw(x + 28, y + 42 - font_s.ascent, tiles[i] == T_MTEMP ? "M" : (g_set.lang ? "C" : "ŘJ"), &font_s, C_LABEL, C_BG);
-            break;
-        default: break;
-        }
+static void power_static(void) {
+    const ui_data_t *d = &ld;
+    cell_t v[4];
+    if (has_rider(d)) {
+        lbl(20, 34, tr(S_L_YOU), 0, C_LABEL);
+        lbl(460, 34, tr(S_L_PEAK), 1, C_LABEL);
     }
+    lbl(20, pw_bot(d) + 18, "-60 s", 0, C_HINT);
+    lbl(460, pw_bot(d) + 18, tr(S_L_NOW), 1, C_HINT);
+    row_labels(v, pw_row(d, v));
+    layout_key = pw_key(d);
     graph_dirty = 1;
 }
 
-static void draw_graph(void) {
-    static uint8_t col_bar[448], col_h[448], col_ry[448];
-    static int8_t col_neg[448];
-    if (!graph_dirty) return;
-    graph_dirty = 0;
-    const int gx = 16, gw = 448, gy = g_top, gh = g_h;
+/* stacked area of the last 60 s: rider (grey) at the bottom, motor (orange) on top, regen (green) below zero */
+static void draw_pchart(int top, int bot) {
+    const int gx = 20, gw = 440, gh = bot - top;
     int peak = 200, neg = 0;
     for (int i = 0; i < 60; i++) {
-        if (pwr_hist[i] > peak) peak = pwr_hist[i];
-        if (rid_hist[i] > peak) peak = rid_hist[i];
+        int m = pwr_hist[i] > 0 ? pwr_hist[i] : 0, rr = rid_hist[i] > 0 ? rid_hist[i] : 0;
+        if (m + rr > peak) peak = m + rr;
         if (pwr_hist[i] < -neg) neg = -pwr_hist[i];
     }
-    int zero = neg ? gh * 76 / 100 : gh;                         /* regen gets the bottom quarter */
-    int up = zero - 2, down = gh - zero - 2;
+    int zero = neg ? gh * 78 / 100 : gh, up = zero - 1, down = gh - zero - 2;
     for (int c = 0; c < gw; c++) {
-        int i = c * 60 / gw, k = (pwr_pos + i) % 60;
-        int x_in = c - i * gw / 60;
-        col_bar[c] = (uint8_t)(x_in < gw / 60 - 1);
-        int v = pwr_hist[k];
-        if (v >= 0) { col_h[c] = (uint8_t)(v * up / peak); col_neg[c] = 0; }
-        else { int h = -v * down / (neg ? neg : 1); col_h[c] = (uint8_t)(h > down ? down : h); col_neg[c] = 1; }
-        /* rider power line, interpolated between the bar centres */
-        int fx = c * 60 * 16 / gw - 8, i0 = fx < 0 ? 0 : fx >> 4, fr = fx < 0 ? 0 : fx & 15;
-        int i1 = i0 + 1 > 59 ? 59 : i0 + 1;
-        int r0 = rid_hist[(pwr_pos + i0) % 60], r1 = rid_hist[(pwr_pos + i1) % 60];
-        col_ry[c] = (r0 < 0 || r1 < 0) ? 255 : (uint8_t)(zero - 1 - ((r0 * (16 - fr) + r1 * fr) / 16) * up / peak);
+        int fx = c * 59 * 256 / (gw - 1), i0 = fx >> 8, fr = fx & 255, i1 = i0 < 59 ? i0 + 1 : 59;
+        int k0 = (pwr_pos + i0) % 60, k1 = (pwr_pos + i1) % 60;
+        int m = (pwr_hist[k0] * (256 - fr) + pwr_hist[k1] * fr) / 256;
+        int r0 = rid_hist[k0] > 0 ? rid_hist[k0] : 0, r1 = rid_hist[k1] > 0 ? rid_hist[k1] : 0;
+        int rr = (r0 * (256 - fr) + r1 * fr) / 256, mp = m > 0 ? m : 0;
+        int ry = zero - rr * up / peak, my = ry - mp * up / peak;
+        ca[c] = (uint8_t)(my < 0 ? 0 : my);
+        cb[c] = (uint8_t)ry;
+        int g = m < 0 && neg ? -m * down / neg : 0;
+        cc[c] = (uint8_t)(g > down ? down : g);
     }
-    lcd_stream_begin(gx, gy, gw, gh);
-    for (int y = 0; y < gh; y++) {
-        uint16_t shade = 0;
+    lcd_stream_begin(gx, top, gw, gh);
+    for (int y = 0; y < gh; y++)
         for (int c = 0; c < gw; c++) {
             uint16_t px = C_BG;
-            int ry = col_ry[c];
-            if (ry != 255 && (y == ry || y == ry + 1)) px = C_RIDER;
-            else if (col_bar[c] && col_h[c]) {
-                if (!col_neg[c] && y < zero && y >= zero - col_h[c]) {
-                    int f = 256 - 180 * (y - (zero - col_h[c])) / (col_h[c] ? col_h[c] : 1);
-                    shade = RGB565(255 * f / 256, 140 * f / 256, 0);
-                    px = shade;
-                } else if (col_neg[c] && y >= zero + 2 && y < zero + 2 + col_h[c]) px = C_REGENBAR;
-            }
+            if (y < zero) { if (y >= cb[c]) px = C_RGREY; else if (y >= ca[c]) px = C_ORANGE; }
+            else if (y >= zero + 2 && y < zero + 2 + cc[c]) px = C_GREEN;
             lcd_stream_pixel(px);
         }
-    }
     lcd_stream_end();
-    char s[16];
-    snprintf(s, sizeof s, "%d", peak);
-    vu(39, 300, 160, gy - 2, 1, s, "W", C_LABEL, C_LABEL);
 }
 
-static void draw_live(const ui_data_t *d) {
-    uint8_t t[T_N];
-    uint8_t n = live_tiles(d, t);
-    if (tiles_key(t, n) != layout_key) { ui_full_redraw(); return; }
-    draw_graph();
-    int rows = (n_tiles + 2) / 3;
+static void draw_power(const ui_data_t *d) {
+    const ride_t *r = ride_get();
     char s[16];
-    for (uint8_t i = 0; i < n_tiles; i++) {
-        int x = 16 + (i % 3) * 158 + 44, y = LCD_HEIGHT - 4 - rows * 64 + (i / 3) * 64 + 38;
-        const char *u = "";
-        uint16_t c = C_WHITE;
-        switch (tiles[i]) {
-        case T_AMP:    dec1(s, sizeof s, d->batt_dA); u = "A"; break;
-        case T_PHASE:  dec1(s, sizeof s, d->phase_dA); u = "A"; break;
-        case T_CAD:    snprintf(s, sizeof s, "%u", d->cadence); u = "rpm"; break;
-        case T_TORQUE: dec1(s, sizeof s, d->torque_dnm); u = "Nm"; break;
-        case T_RIDER:  snprintf(s, sizeof s, "%d", d->rider_w); u = "W"; break;
-        case T_ASSIST: snprintf(s, sizeof s, "%u", (unsigned)(d->assist_used * 100u / 255u)); u = "%"; break;
-        case T_THROTTLE: snprintf(s, sizeof s, "%u", d->throttle); u = "%"; break;
-        case T_MTEMP: case T_CTEMP: {
-            int tc = tiles[i] == T_MTEMP ? d->motor_temp_c : d->ctrl_temp_c;
-            int warn = tiles[i] == T_MTEMP ? tc >= 90 : tc >= 70, hot = tiles[i] == T_MTEMP ? tc >= 60 : tc >= 50;
-            uint16_t ic = warn ? C_RED : hot ? C_YELLOW : C_GREEN;
-            char k[8]; snprintf(k, sizeof k, "%04x", ic);
-            if (changed(20 + i, k)) icon_draw(x - 44 + 2, y - 38 + 6, IC_THERM, ic, C_BG);
-            snprintf(s, sizeof s, "%d", tc); u = "°C"; x += (tiles[i] == T_CTEMP && !g_set.lang) ? 12 : 4;
-            break;
-        }
-        default: s[0] = 0; break;
-        }
-        if (tiles[i] == T_ASSIST) {                              /* small ring: assist actually applied */
-            static const ring_t RA0 = {0, 0, 13, 9, 270, 360, 36, 0};
-            ring_t ra = RA0; ra.cx = (int16_t)(x - 44 + 14); ra.cy = (int16_t)(y - 38 + 22);
-            int lit = d->assist_used * 36 / 255;
-            char k[8]; snprintf(k, sizeof k, "%d", lit);
-            if (changed(30 + i % 9, k)) { arc_ctx_t a = {lit, 0}; ring_draw(&ra, 0, 36, col_cyan, &a); }
-        }
-        vu(10 + i, x, 112, y, 0, s, u, c, C_LABEL);
+    cell_t v[4];
+    if (pw_key(d) != layout_key) ui_full_redraw();
+    if (has_rider(d)) {
+        snprintf(s, sizeof s, "%d", d->rider_w);
+        bigv(1, 20, 150, 92, 0, s, "W", &font_a, &font_m, C_RIDER, C_LABEL);
+        if (d->rider_w >= 20 && d->power_w > 0) {
+            int x10 = d->power_w * 10 / d->rider_w;
+            if (x10 > 999) x10 = 999;
+            snprintf(s, sizeof s, "×%d%c%d", x10 / 10, g_set.lang ? '.' : ',', x10 % 10);
+        } else s[0] = 0;
+        bigv(2, 170, 140, 70, 2, s, "", &font_m, &font_m, C_CYAN, C_CYAN);
+        if (s[0] && changed(4, "r")) lbl(240, 90, tr(S_L_RATIO), 2, C_HINT);
+        if (!s[0] && changed(4, "")) lcd_fill_rect(170, 78, 140, 16, C_BG);
+        snprintf(s, sizeof s, "%u", r->rider_max_w);
+        bigv(3, 310, 150, 80, 1, s, "W", &font_v, &font_s, C_WHITE, C_LABEL);
     }
+    if (graph_dirty) { graph_dirty = 0; draw_pchart(pw_top(d), pw_bot(d)); }
+    row_values(10, v, pw_row(d, v));
 }
 
-/* =============== battery screen =============== */
+/* =============== ride: speed over the trip =============== */
+static uint8_t rd_key(void) { return (uint8_t)(0x80 | ride_get()->has_rider); }
+
+static int rd_row(const ui_data_t *d, cell_t *v) {
+    const ride_t *r = ride_get();
+    int n = 0;
+    (void)d;
+    v[n].label = S_L_AVG; dec1(v[n].val, 14, spd_unit(r->avg_x10)); v[n].unit = u_spd(); v[n++].c = C_WHITE;
+    v[n].label = S_L_MAX; dec1(v[n].val, 14, spd_unit(r->max_x10)); v[n].unit = u_spd(); v[n++].c = C_WHITE;
+    v[n].label = S_L_ENERGY; snprintf(v[n].val, 14, "%ld", (long)(r->wh_x10 / 10)); v[n].unit = "Wh"; v[n++].c = C_ORANGE;
+    if (r->has_rider) { v[n].label = S_L_YOU; snprintf(v[n].val, 14, "%lu", (unsigned long)(r->rider_wh_x10 / 10)); v[n].unit = "Wh"; v[n++].c = C_RIDER; }
+    return n;
+}
+
+static void ride_static(void) {
+    cell_t v[4];
+    lbl(20, 30, tr(S_L_RIDETIME), 0, C_LABEL);
+    lbl(460, 30, tr(S_L_TOTAL), 1, C_LABEL);
+    row_labels(v, rd_row(&ld, v));
+    layout_key = rd_key();
+}
+
+static void draw_rchart(int top, int bot, uint16_t avg) {
+    const int gx = 20, gw = 440, gh = bot - top;
+    const uint16_t *h;
+    int n = ride_hist(&h);
+    if (n < 2) { lcd_fill_rect(gx, top, gw, gh, C_BG); return; }
+    int mx = avg;
+    for (int i = 0; i < n; i++) if (h[i] > mx) mx = h[i];
+    mx = mx * 11 / 10;
+    if (mx < 100) mx = 100;
+    for (int c = 0; c < gw; c++) {
+        int fx = c * (n - 1) * 256 / (gw - 1), i0 = fx >> 8, fr = fx & 255, i1 = i0 < n - 1 ? i0 + 1 : n - 1;
+        int val = (h[i0] * (256 - fr) + h[i1] * fr) / 256;
+        ca[c] = (uint8_t)(gh - 2 - val * (gh - 3) / mx);
+    }
+    for (int c = 0; c < gw; c++) {
+        int lo = ca[c], hi = ca[c];
+        if (c) { if (ca[c - 1] < lo) lo = ca[c - 1]; if (ca[c - 1] > hi) hi = ca[c - 1]; }
+        cb[c] = (uint8_t)lo; cc[c] = (uint8_t)(hi + 1);
+    }
+    int ya = gh - 2 - avg * (gh - 3) / mx;
+    lcd_stream_begin(gx, top, gw, gh);
+    for (int y = 0; y < gh; y++)
+        for (int c = 0; c < gw; c++) {
+            uint16_t px = C_BG;
+            if (y >= cb[c] && y <= cc[c]) px = C_CYAN;
+            else if (y == ya && ((c / 6) & 1) == 0) px = C_WHITE;
+            else if (y > ca[c]) px = C_RFILL;
+            lcd_stream_pixel(px);
+        }
+    lcd_stream_end();
+}
+
+static void draw_ride(const ui_data_t *d) {
+    const ride_t *r = ride_get();
+    char s[24];
+    cell_t v[4];
+    if (rd_key() != layout_key) ui_full_redraw();
+    hms(s, sizeof s, r->moving_s);
+    bigv(1, 20, 290, 90, 0, s, "", &font_a, &font_s, C_WHITE, C_LABEL);
+    thousands(s, sizeof s, (uint32_t)dist_unit(d->odo_m) / 1000u);
+    bigv(2, 310, 150, 70, 1, s, u_dist(), &font_v, &font_s, C_WHITE, C_LABEL);
+    snprintf(s, sizeof s, "%u|%u", ride_hist_ver(), r->avg_x10);
+    if (changed(3, s)) draw_rchart(106, 238, r->avg_x10);
+    row_values(10, v, rd_row(d, v));
+}
+
+/* =============== battery: charge ring, range by level =============== */
+static const ring_t RB = {120, 160, 96, 80, 270, 360, 72, 0};
+static uint16_t col_batt(int k, const void *c) {
+    const arc_ctx_t *a = c;
+    return k < a->lit ? (a->regen ? C_RED : (uint16_t)a->lit >= 15 ? C_GREEN : C_YELLOW) : C_TRACK;
+}
+
+static int bt_row(const ui_data_t *d, cell_t *v) {
+    const ride_t *r = ride_get();
+    int n = 0;
+    v[n].label = S_L_VOLT; dec1(v[n].val, 14, (int32_t)(d->vbat_mv / 100)); v[n].unit = "V"; v[n++].c = C_WHITE;
+    if (g_set.cells) { v[n].label = S_L_CELL; dec2(v[n].val, 14, (int32_t)(d->vbat_mv / g_set.cells / 10)); v[n].unit = "V"; v[n++].c = C_WHITE; }
+    if (r->vmin_mv) { v[n].label = S_L_VMIN; dec1(v[n].val, 14, (int32_t)(r->vmin_mv / 100)); v[n].unit = "V"; v[n++].c = C_WHITE; }
+    v[n].label = S_L_USED; dec1(v[n].val, 14, (int32_t)(r->mah_used / 100)); v[n].unit = "Ah"; v[n++].c = C_WHITE;
+    return n;
+}
+static uint8_t bt_key(const ui_data_t *d) { cell_t v[4]; return (uint8_t)(0x80 | bt_row(d, v) | (ride_rem_wh_x10() ? 8 : 0)); }
+
 static void batt_static(void) {
-    ui_rrect(20, 28, 420, 40, 10, C_LABEL);
-    ui_rrect(23, 31, 414, 34, 8, C_BG);
-    ui_rrect(442, 38, 8, 20, 2, C_LABEL);
-    icon_draw(20, 270, IC_VOLT, C_LABEL, C_BG);
-    icon_draw(330, 270, IC_BATT, C_LABEL, C_BG);
+    cell_t v[4];
+    if (ride_rem_wh_x10()) lbl(120, 206, tr(S_L_WH_LEFT), 2, C_LABEL);
+    lbl(248, 48, tr(S_L_RANGE_LVL), 0, C_LABEL);
+    row_labels(v, bt_row(&ld, v));
+    layout_key = bt_key(&ld);
 }
 
 static void draw_batt(const ui_data_t *d) {
-    const ride_t *r = ride_get();
-    char s[24], v[16];
-    int fw = 406 * d->batt_pct / 100;
-    snprintf(s, sizeof s, "%d", fw);
-    if (changed(0, s)) {
-        if (fw > 4) ui_rrect(27, 35, fw, 26, 5, C_BATTFILL);
-        lcd_fill_rect(27 + (fw > 4 ? fw : 0), 35, 406 - (fw > 4 ? fw : 0), 26, C_BG);
-    }
+    char s[16], key[40];
+    cell_t v[4];
+    if (bt_key(d) != layout_key) ui_full_redraw();
+    /* ring: 72 segments of 5 deg; red at 10 % and below, yellow at 20 % and below (as on the main screen) */
+    int pct = d->batt_pct > 100 ? 100 : d->batt_pct, lit = pct * 72 / 100;
+    arc_ctx_t a = {lit, (uint8_t)(pct <= 10)};
+    snprintf(key, sizeof key, "%d%d", lit, pct <= 10);
+    if (changed(1, key)) ring_draw(&RB, 0, 72, col_batt, &a);
     uint32_t wh = ride_rem_wh_x10() / 10;
-    if (wh) { snprintf(s, sizeof s, "%lu", (unsigned long)wh); vu(1, 20, 200, 100, 0, s, "Wh", C_WHITE, C_LABEL); }
-    else clear_field(1, 20, 74, 200, 32);
-    dec1(s, sizeof s, (int32_t)(r->mah_used / 100));
-    dec1(v, sizeof v, g_set.batt_ah_x10);
-    char t[32]; snprintf(t, sizeof t, "%s / %s", s, v);
-    vu(2, 240, 200, 100, 1, t, "Ah", C_WHITE, C_LABEL);
+    if (wh) snprintf(s, sizeof s, "%lu", (unsigned long)wh); else s[0] = 0;
+    bigv(2, 46, 148, 184, 2, s, "", &font_a, &font_s, C_WHITE, C_LABEL);
 
-    /* range per assist level (the current level's range is on the main screen) */
-    int n = g_set.pas_levels, pitch = n > 5 ? 158 / n : 30, maxkm = 1, known = 0;
+    /* range per assist level; the current level is highlighted, its number is on the main screen */
+    int n = g_set.pas_levels, pitch = n > 5 ? 190 / n : 38, maxkm = 1, known = 0;
     int16_t km[9];
     for (int i = 0; i < n; i++) { km[i] = ride_range_level((uint8_t)(i + 1)); if (km[i] > maxkm) maxkm = km[i]; if (km[i] >= 0) known++; }
-    char key[40]; int kp = snprintf(key, sizeof key, "%d%d", d->assist, n);
+    int kp = snprintf(key, sizeof key, "%d%d%d", d->assist, d->walk, n);
     for (int i = 0; i < n && kp < 36; i++) kp += snprintf(key + kp, sizeof key - kp, ",%d", km[i]);
     if (changed(3, key)) {
-        lcd_fill_rect(0, 106, LCD_WIDTH, 158, C_BG);
-        if (known) icon_draw(440, 120, IC_ROAD, C_GREEN, C_BG);
-        for (int i = 0; i < n; i++) {
+        lcd_fill_rect(240, 58, 240, 196, C_BG);
+        for (int i = 0; i < n && known; i++) {
             if (km[i] < 0) continue;
-            int y = 108 + i * pitch, on = (i + 1) == d->assist && !d->walk;
-            char num[4]; snprintf(num, sizeof num, "%d", i + 1);
-            font_draw_box(20, y + pitch / 2 - font_s.height / 2 - 1, 22, num, &font_s, on ? C_CYAN : C_LABEL, C_BG, 2);
-            int bw = 300 * km[i] / maxkm; if (bw < 6) bw = 6;
-            ui_rrect(50, y + 4, bw, pitch - 10, 4, on ? C_CYAN : C_DIM2);
+            int y = 60 + i * pitch, on = (i + 1) == d->assist && !d->walk, bh = pitch > 30 ? 16 : pitch - 8;
+            snprintf(s, sizeof s, "%d", i + 1);
+            font_draw(248, y + (pitch - font_s.height) / 2, s, &font_s, on ? C_CYAN : C_LABEL, C_BG);
+            int bw = 112 * km[i] / maxkm; if (bw < 8) bw = 8;
+            ui_rrect(272, y + (pitch - bh) / 2, bw, bh, bh / 2, on ? C_CYAN : C_DIM2);
             if (!on) {
-                snprintf(s, sizeof s, "%d", mph() ? km[i] * 621 / 1000 : km[i]);
-                int bx = 58 + bw;
-                int e = font_draw(bx, y + pitch / 2 - font_v.height / 2 + (pitch < 28 ? 2 : 0), s, pitch >= 28 ? &font_v : &font_s, C_LABEL, C_BG);
-                font_draw(e + 4, y + pitch / 2 - font_s.height / 2 + 2, u_dist(), &font_s, C_LABEL, C_BG);
+                snprintf(s, sizeof s, "%d %s", mph() ? km[i] * 621 / 1000 : km[i], u_dist());
+                font_draw(462 - font_width(s, &font_s), y + (pitch - font_s.height) / 2, s, &font_s, C_LABEL, C_BG);
             }
         }
     }
-    /* voltages */
-    dec1(s, sizeof s, (int32_t)(d->vbat_mv / 100));
-    vu(4, 58, 112, 298, 0, s, "V", C_WHITE, C_LABEL);
-    if (r->vmin_mv) {
-        if (changed(5, "i")) icon_draw(178, 270, IC_VMIN, C_LABEL, C_BG);
-        dec1(s, sizeof s, (int32_t)(r->vmin_mv / 100));
-        vu(6, 216, 110, 298, 0, s, "V", C_WHITE, C_LABEL);
+    row_values(10, v, bt_row(d, v));
+}
+
+/* =============== motor and controller gauges =============== */
+enum { G_MTEMP, G_CTEMP, G_BATT, G_PHASE, G_ASSIST, G_DUTY, G_THROTTLE, G_N };
+static uint8_t gauges[6], n_gauges;
+
+static uint8_t mo_list(const ui_data_t *d, uint8_t *out) {
+    uint8_t n = 0;
+    if (d->motor_temp_c != -128) out[n++] = G_MTEMP;
+    if (d->ctrl_temp_c != -128) out[n++] = G_CTEMP;
+    if (d->batt_dA != INT16_MIN) out[n++] = G_BATT;
+    if (d->phase_dA != INT16_MIN) out[n++] = G_PHASE;
+    if (d->has_assist_used && n < 6) out[n++] = G_ASSIST;
+    if (d->duty != 255 && n < 6) out[n++] = G_DUTY;
+    if (d->throttle != 255 && n < 6) out[n++] = G_THROTTLE;
+    return n;
+}
+static uint8_t mo_key(const ui_data_t *d) { uint8_t t[8], n = mo_list(d, t), k = (uint8_t)(0x80 | n); for (uint8_t i = 0; i < n; i++) k = (uint8_t)(k * 7 + t[i]) | 0x80; return k; }
+
+static void g_pos(int i, int n, int *cx, int *cy) {
+    if (n <= 3) { *cx = LCD_WIDTH * (2 * i + 1) / (2 * n); *cy = 136; return; }
+    int cols = n == 4 ? 2 : 3;
+    *cx = cols == 2 ? 120 + (i % 2) * 240 : 80 + (i % 3) * 160;
+    *cy = 88 + (i / cols) * 140;
+}
+
+static void motor_static(void) {
+    static const int lab[G_N] = {S_L_MOTOR, S_L_CTRL, S_L_BATT, S_L_PHASE, S_L_ASSIST, S_L_DUTY, S_L_THROTTLE};
+    static const char *const unit[G_N] = {"°C", "°C", "A", "A", "%", "%", "%"};
+    n_gauges = mo_list(&ld, gauges);
+    for (int i = 0; i < n_gauges; i++) {
+        int cx, cy;
+        g_pos(i, n_gauges, &cx, &cy);
+        lbl(cx, cy + 32, unit[gauges[i]], 2, C_LABEL);
+        lbl(cx, cy + 66, tr(lab[gauges[i]]), 2, C_LABEL);
     }
-    if (g_set.cells) {
-        dec2(s, sizeof s, (int32_t)(d->vbat_mv / g_set.cells / 10));
-        vu(7, 370, 108, 298, 0, s, "V", C_WHITE, C_LABEL);
+    layout_key = mo_key(&ld);
+}
+
+static uint16_t g_col;
+static uint16_t col_g(int k, const void *c) { return k < ((const arc_ctx_t *)c)->lit ? g_col : C_TRACK; }
+
+static void draw_motor(const ui_data_t *d) {
+    if (mo_key(d) != layout_key) ui_full_redraw();
+    for (int i = 0; i < n_gauges; i++) {
+        int cx, cy, v = 0, full = 100;
+        uint16_t col = C_WHITE;
+        char s[12], key[16];
+        switch (gauges[i]) {
+        case G_MTEMP: v = d->motor_temp_c; full = 130; col = v >= 90 ? C_RED : v >= 60 ? C_YELLOW : C_GREEN;
+                      snprintf(s, sizeof s, "%d", v); break;
+        case G_CTEMP: v = d->ctrl_temp_c; full = 90; col = v >= 70 ? C_RED : v >= 50 ? C_YELLOW : C_GREEN;
+                      snprintf(s, sizeof s, "%d", v); break;
+        case G_BATT:  v = d->batt_dA < 0 ? -d->batt_dA : d->batt_dA; full = d->batt_full_dA > 0 ? d->batt_full_dA : 200;
+                      col = d->batt_dA < 0 ? C_GREEN : C_ORANGE; dec1(s, sizeof s, d->batt_dA); break;
+        case G_PHASE: v = d->phase_dA < 0 ? -d->phase_dA : d->phase_dA; full = d->phase_full_dA > 0 ? d->phase_full_dA : 400;
+                      col = C_CYAN; dec1(s, sizeof s, d->phase_dA); break;
+        case G_ASSIST: v = d->assist_used * 100 / 255; col = C_CYAN; snprintf(s, sizeof s, "%d", v); break;
+        case G_DUTY:  v = d->duty; snprintf(s, sizeof s, "%d", v); break;
+        default:      v = d->throttle; snprintf(s, sizeof s, "%d", v); break;
+        }
+        g_pos(i, n_gauges, &cx, &cy);
+        int lit = v <= 0 ? 0 : v >= full ? 54 : v * 54 / full;
+        if (v > 0 && !lit) lit = 1;
+        snprintf(key, sizeof key, "%d|%04x", lit, col);
+        if (changed(20 + i, key)) {
+            ring_t g = {(int16_t)cx, (int16_t)cy, 52, 43, 135, 270, 54, 1};
+            arc_ctx_t a = {lit, 0};
+            g_col = col;
+            ring_draw(&g, 0, 54, col_g, &a);
+        }
+        bigv(10 + i, cx - 40, 80, cy + 12, 2, s, "", &font_v, &font_s, C_WHITE, C_LABEL);
     }
+}
+
+/* =============== switch-off summary =============== */
+void ui_bye(const ui_data_t *d) {
+    const ride_t *r = ride_get();
+    char a[24], b[24], s[64];
+    lcd_clear(C_BG);
+    memset(cache, 0, sizeof cache);
+    if (r->dist_m < 100) { font_draw_box(0, 144, LCD_WIDTH, tr(S_BYE), &font_m, C_WHITE, C_BG, 2); return; }
+    font_draw_box(0, 56 - font_m.ascent, LCD_WIDTH, tr(S_L_DONE), &font_m, C_LABEL, C_BG, 2);
+    dec1(a, sizeof a, dist_unit(r->dist_m) / 100);
+    int wv = font_width(a, &font_dec), wu = font_width(u_dist(), &font_m), x = (LCD_WIDTH - wv - 6 - wu) / 2;
+    font_draw(x, 132 - font_dec.ascent, a, &font_dec, C_WHITE, C_BG);
+    font_draw(x + wv + 6, 132 - font_m.ascent, u_dist(), &font_m, C_LABEL, C_BG);
+    hms(a, sizeof a, r->moving_s);
+    dec1(b, sizeof b, spd_unit(r->avg_x10));
+    snprintf(s, sizeof s, "%s   ·   %s %s %s", a, tr(S_L_AVG), b, u_spd());
+    font_draw_box(0, 172 - font_s.ascent, LCD_WIDTH, s, &font_s, C_WHITE, C_BG, 2);
+    int32_t you = (int32_t)(r->rider_wh_x10 / 10), mot = r->wh_x10 / 10;
+    if (r->has_rider && you > 0 && mot > 0) {
+        int xm = 60 + 360 * you / (you + mot);
+        ui_rrect(60, 198, 360, 22, 11, C_ORANGE);
+        if (xm - 60 >= 22) ui_rrect(60, 198, xm - 60, 22, 11, C_RIDER);
+        snprintf(s, sizeof s, "%s %ld Wh", tr(S_L_YOU), (long)you);
+        font_draw(60, 246 - font_s.ascent, s, &font_s, C_RIDER, C_BG);
+        snprintf(s, sizeof s, "%s %ld Wh", tr(S_L_MOTOR), (long)mot);
+        font_draw(420 - font_width(s, &font_s), 246 - font_s.ascent, s, &font_s, C_ORANGE, C_BG);
+    } else if (mot > 0) {
+        snprintf(s, sizeof s, "%s %ld Wh", tr(S_L_ENERGY), (long)mot);
+        font_draw_box(0, 232 - font_m.ascent, LCD_WIDTH, s, &font_m, C_ORANGE, C_BG, 2);
+    }
+    thousands(a, sizeof a, (uint32_t)dist_unit(d->odo_m) / 1000u);
+    snprintf(s, sizeof s, "%s %s %s   ·   %s %u %%", tr(S_L_TOTAL), a, u_dist(), tr(S_L_BATT), d->batt_pct);
+    font_draw_box(0, 298 - font_s.ascent, LCD_WIDTH, s, &font_s, C_LABEL, C_BG, 2);
 }
 
 /* =============== INFO =============== */
@@ -567,16 +682,17 @@ void ui_full_redraw(void) {
     layout_key = 0;
     dots();
     if (screen == SCR_MAIN) main_static();
-    else if (screen == SCR_TRIP) trip_static();
+    else if (screen == SCR_POWER) power_static();
+    else if (screen == SCR_RIDE) ride_static();
     else if (screen == SCR_BATT) batt_static();
-    else n_tiles = 255;                                  /* live: built on the first update */
+    else motor_static();
 }
 
 void ui_update(const ui_data_t *d) {
+    ld = *d;
     if (screen == SCR_MAIN) draw_main(d);
-    else if (screen == SCR_TRIP) draw_trip(d);
-    else if (screen == SCR_LIVE) {
-        if (n_tiles == 255) live_static(d);
-        draw_live(d);
-    } else draw_batt(d);
+    else if (screen == SCR_POWER) draw_power(d);
+    else if (screen == SCR_RIDE) draw_ride(d);
+    else if (screen == SCR_BATT) draw_batt(d);
+    else draw_motor(d);
 }

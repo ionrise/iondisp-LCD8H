@@ -117,15 +117,17 @@ static ui_data_t base(void) {
     d.speed_x10 = 274; d.assist = 3; d.light = 1; d.power_w = 412; d.rider_w = 145; d.torque_dnm = 220;
     d.motor_temp_c = 62; d.ctrl_temp_c = 41; d.vbat_mv = 41200; d.batt_pct = 78;
     d.trip_m = ride_get()->dist_m; d.odo_m = 1846000; d.batt_dA = 98; d.phase_dA = 185; d.cadence = 74;
-    d.assist_used = 158; d.has_assist_used = 1; d.throttle = 0; d.power_full_w = 980; d.regen_full_w = 450;
+    d.assist_used = 158; d.has_assist_used = 1; d.throttle = 255; d.power_full_w = 980; d.regen_full_w = 450;
+    d.duty = 61; d.batt_full_dA = 180; d.phase_full_dA = 250;
     return d;
 }
 static ui_data_t kt(void) {
     ui_data_t d = base();
     d.rider_w = -1; d.torque_dnm = -1; d.ctrl_temp_c = -128; d.batt_dA = INT16_MIN; d.phase_dA = INT16_MIN;
-    d.cadence = 255; d.has_assist_used = 0; d.throttle = 255;
+    d.cadence = 255; d.has_assist_used = 0; d.throttle = 255; d.duty = 255;
     return d;
 }
+extern int ui_screen_for_sim(void);
 static void shot(const char *lang, const char *name, int scr, ui_data_t d) {
     char n[48];
     while (1) { extern int ui_screen_for_sim(void); if (ui_screen_for_sim() == scr) break; ui_next_screen(); }
@@ -142,10 +144,14 @@ static void screens(const char *lang) {
     d = base(); d.speed_x10 = 1270; d.power_w = -210; d.rider_w = 0; d.assist = 2; shot(lang, "2_main_regen", SCR_MAIN, d);
     d = kt(); d.walk = 1; d.speed_x10 = 45; d.power_w = 90; shot(lang, "2b_main_walk_kt", SCR_MAIN, d);
     d = base(); d.err_code = 0x24; d.err_text = "HALL SENSOR"; shot(lang, "2c_main_err", SCR_MAIN, d);
-    shot(lang, "3_trip", SCR_TRIP, base());
-    shot(lang, "4_live", SCR_LIVE, base());
-    shot(lang, "4b_live_kt", SCR_LIVE, kt());
+    shot(lang, "3_power", SCR_POWER, base());
+    shot(lang, "3b_power_kt", SCR_POWER, kt());
+    shot(lang, "4_ride", SCR_RIDE, base());
     shot(lang, "5_batt", SCR_BATT, base());
+    shot(lang, "5b_motor", SCR_MOTOR, base());
+    shot(lang, "5c_motor_kt", SCR_MOTOR, kt());
+    { ui_data_t b = base(); ui_bye(&b); char n[48]; snprintf(n, sizeof n, "%s_8_bye", lang); save(n); }
+    while (ui_screen_for_sim() != SCR_MAIN) ui_next_screen();
     ui_next_screen();
     menu_enter(); for (int i = 0; i < 2; i++) { ev[BTN_DOWN] = EV_CLICK; menu_handle(150); }
     { char n[48]; snprintf(n, sizeof n, "%s_6_menu", lang); save(n); }
@@ -161,9 +167,11 @@ int main(void) {
     ride_init();
     /* a short ride for the statistics: accelerate, ride steady 1.2 km at ~25 km/h, ~10 A, pedalling */
     for (int i = 0; i < 30; i++) ride_update(100, 0, 52000, 200, 0);
-    for (int i = 0; i < 1800; i++) {
-        ride_update(100, (uint16_t)(i < 100 ? i * 25 / 10 : 250 + (i % 7)), 50600, 9500, 0);
-        ride_rider(100, (uint8_t)(60 + i % 30), 100 + (i * 7) % 160);
+    for (int i = 0; i < 15000; i++) {
+        int t = i / 10, v = i < 100 ? i * 25 / 10 : 230 + (t * 37 % 90) - (t % 113 < 20 ? 120 : 0) + (t / 60 % 3) * 25;
+        if (t > 700 && t < 760) v = 0;                         /* a stop */
+        ride_update(100, (uint16_t)(v < 0 ? 0 : v), 50600, v > 0 ? 9500 : 300, 0);
+        ride_rider(100, (uint8_t)(v > 0 ? 60 + i % 30 : 0), v > 0 ? 100 + (i * 7) % 160 : 0);
     }
     for (int i = 0; i < 60; i++) {
         int v = 330 + (i * 37) % 250 + (i > 30 && i < 37 ? 300 : 0);

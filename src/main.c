@@ -63,10 +63,12 @@ __attribute__((section(".app_header"), used))
 const app_header_t app_header = { APP_MAGIC, (uint32_t)&_app_end, FW_VER };
 
 static void power_off(void) {
-    ui_message(tr(S_BYE));
+    ui_bye(&d);
     g_set.assist = d.assist;
     settings_save();
     while (buttons_held(BTN_POWER)) { buttons_scan(); wdt_kick(); }  /* off happens on release */
+    if (ride_get()->dist_m >= 100)                                   /* the ride summary stays 3 s, POWER skips it */
+        for (uint32_t t0 = millis(); millis() - t0 < 3000;) { buttons_scan(); wdt_kick(); if (buttons_held(BTN_POWER)) break; }
     board_power_off();
 }
 
@@ -108,6 +110,11 @@ static void arc_scales(void) {
     int32_t pf = ia > 0 ? (int32_t)(ia * mv / 1000u) : power_seen;
     int32_t rf = ir > 0 ? (int32_t)(ir * mv / 1000u) : regen_seen;
     d.power_full_w = (uint16_t)(pf > 30000 ? 30000 : pf < 100 ? 100 : pf);
+    const ion_desc_t *pi = role_item(ROLE_PHASE_CURRENT);
+    int32_t ip = pi ? ion_desc_get(pi, g_profile.data) : 0;
+    if (pi && pi->dec) ip /= 10;
+    d.batt_full_dA = (int16_t)(ia > 0 && ia < 3000 ? ia * 10 : 0);
+    d.phase_full_dA = (int16_t)(ip > 0 && ip < 3000 ? ip * 10 : 0);
     d.regen_full_w = (uint16_t)(rf > 30000 ? 30000 : rf < 100 ? 100 : rf);
 }
 
@@ -136,7 +143,7 @@ static void rider_power(uint16_t raw, uint8_t cad, uint32_t dt) {
 static void update_ride(uint32_t dt_ms) {
     uint32_t now = millis();
     set_error(0, 0);
-    d.rider_w = -1; d.torque_dnm = -1; d.throttle = 255; d.has_assist_used = 0;
+    d.rider_w = -1; d.torque_dnm = -1; d.throttle = 255; d.has_assist_used = 0; d.duty = 255;
 
     if (use_ion) {
         const ion_telem_t *t = ionlink_telem();
@@ -152,6 +159,7 @@ static void update_ride(uint32_t dt_ms) {
         d.assist_used = ok ? t->assist_used : 0;
         d.has_assist_used = (uint8_t)ok;
         d.throttle = ok ? t->throttle : 255;
+        d.duty = ok ? t->duty : 255;
         if (ok) rider_power(t->torque, t->cadence, dt_ms);
         if (ok && t->volt_x100) d.vbat_mv = (uint32_t)t->volt_x100 * 10u;
         if (ok) comm_was_ok = 1;
@@ -183,6 +191,14 @@ static void update_ride(uint32_t dt_ms) {
         if (lost) { d.speed_x10 = 0; d.power_w = 0; set_error(0x30, "NO COMMS"); }
         else { comm_was_ok = 1; if (g_kt_rx.error) set_error(g_kt_rx.error, "CTRL ERROR"); }
     }
+    /* no speed in the first second after the link came up (a KT controller reports 655 km/h right after power on),
+     * no power below 11 W (a few W of noise when nothing runs) */
+    static uint32_t link_ms;
+    if (!comm_was_ok) link_ms = 0;
+    else if (!link_ms) link_ms = now | 1u;
+    if (!link_ms || now - link_ms < 1000u || now - boot_ms < 1000u) d.speed_x10 = 0;
+    if (d.power_w > -11 && d.power_w < 11) d.power_w = 0;
+    if (d.rider_w > 0 && d.rider_w < 11) d.rider_w = 0;
     arc_scales();
 
     /* error log: every new fault once (E30 only after the link had worked in this power cycle) */
@@ -191,8 +207,17 @@ static void update_ride(uint32_t dt_ms) {
 
     /* ride computer: statistics, state of charge, range */
     if (menu_trip_reset) { menu_trip_reset = 0; ride_reset_trip(); }
+    {   /* cell count from the controller's full-charge voltage (EBiCS): 4.2 V per cell; a wrong BATT CELLS
+         * setting made 42 V of a 10S pack read 15 % */
+        uint32_t full = ionlink_batt_full_mv();
+        uint8_t c = (uint8_t)((full + 2100u) / 4200u);
+        if (full && c >= 7 && c <= 24 && c != g_set.cells) { g_set.cells = c; settings_save(); ride_soc_restart(); }
+    }
     ride_set_level(d.assist, d.walk);
-    ride_update(dt_ms, d.speed_x10, d.vbat_mv, d.batt_dA == INT16_MIN ? RIDE_NO_CURRENT : (int32_t)d.batt_dA * 100,
+    /* battery % starts from the resting voltage: the controller's, after 1 s of link. The display's own VBAT input
+     * (uncalibrated) before the link set a wrong start, then the resting pull walked the % down by itself */
+    uint32_t ride_mv = (use_ion && (!link_ms || now - link_ms < 1000u)) ? 0 : d.vbat_mv;
+    ride_update(dt_ms, d.speed_x10, ride_mv, d.batt_dA == INT16_MIN ? RIDE_NO_CURRENT : (int32_t)d.batt_dA * 100,
                 d.power_w);
     ride_rider(dt_ms, d.cadence, d.rider_w);
     const ride_t *r = ride_get();
@@ -342,7 +367,7 @@ int main(void) {
     errlog_init();
     d.motor_temp_c = d.ctrl_temp_c = -128; d.batt_dA = d.phase_dA = INT16_MIN; d.cadence = 255;
     d.rider_w = -1; d.torque_dnm = -1; d.throttle = 255;
-    d.power_full_w = 500; d.regen_full_w = 300;
+    d.power_full_w = 500; d.regen_full_w = 300; d.duty = 255;
 
     lcd_init();
     ui_boot_logo();

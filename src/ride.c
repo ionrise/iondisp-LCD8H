@@ -30,6 +30,29 @@ static int32_t  rider_filt;      /* W x16, ~1 s smoothing for the peak */
 static uint8_t  cur_level, cur_walk;
 static uint64_t lvl_uwh;         /* energy and distance on the current level since the last sample */
 static uint32_t lvl_mm;
+#define HIST_N 120
+static uint16_t hist[HIST_N], hist_ver, hist_per = 5;   /* points, version, seconds per point */
+static uint8_t  hist_n;
+static uint32_t hist_ms;
+static uint64_t hist_acc;
+
+static void hist_reset(void) { hist_n = 0; hist_per = 5; hist_ms = 0; hist_acc = 0; hist_ver++; }
+
+static void hist_add(uint32_t dt, uint16_t spd) {
+    if (!r.dist_m && !spd) return;                      /* nothing before the first metre */
+    hist_acc += (uint64_t)spd * dt; hist_ms += dt;
+    if (hist_ms < (uint32_t)hist_per * 1000u) return;
+    if (hist_n == HIST_N) {                             /* full: merge pairs, half the resolution */
+        for (int i = 0; i < HIST_N / 2; i++) hist[i] = (uint16_t)((hist[2 * i] + hist[2 * i + 1]) / 2);
+        hist_n = HIST_N / 2;
+        if (hist_per < 30000) hist_per = (uint16_t)(hist_per * 2);
+    }
+    hist[hist_n++] = (uint16_t)(hist_acc / hist_ms);
+    hist_acc = 0; hist_ms = 0; hist_ver++;
+}
+
+uint8_t ride_hist(const uint16_t **pts) { *pts = hist; return hist_n; }
+uint16_t ride_hist_ver(void) { return hist_ver; }
 
 /* NMC open-circuit voltage curve, mV per cell -> % */
 static const uint16_t ocv_mv[] = {3000, 3300, 3450, 3550, 3620, 3680, 3730, 3790, 3860, 3940, 4030, 4150};
@@ -54,13 +77,17 @@ void ride_init(void) {
     uWh_trip = 0; nAs_used = 0; dist_mm_frac = moving_ms = boot_ms_acc = rest_ms = 0;
     soc_start = 0; phase = 0; vfilt = 0;
     r.range_km = -1;
+    hist_reset();
 }
+
+void ride_soc_restart(void) { r.soc_valid = 0; nAs_used = 0; rest_ms = 0; }
 
 void ride_reset_trip(void) {
     r.dist_m = 0; r.moving_s = 0; r.max_x10 = 0; r.avg_x10 = 0; r.wh_x10 = 0; r.whkm_x10 = 0;
     r.vmin_mv = 0;
     r.cad_avg = r.cad_max = 0; r.rider_avg_w = r.rider_max_w = 0;
-    pedal_ms = 0; cad_acc = rider_acc = 0; rider_filt = 0;
+    pedal_ms = 0; cad_acc = rider_acc = 0; rider_filt = 0; r.rider_wh_x10 = 0;
+    hist_reset();
     uWh_trip = 0; dist_mm_frac = 0; moving_ms = 0;
     phase = 0; r.range_km = -1;
 }
@@ -75,6 +102,7 @@ void ride_update(uint32_t dt, uint16_t spd, uint32_t mv, int32_t ma, int32_t pw)
     if (spd > 0) { moving_ms += dt; r.moving_s = moving_ms / 1000u; }
     if (spd > r.max_x10) r.max_x10 = spd;
     if (moving_ms > 2000) r.avg_x10 = (uint16_t)((uint64_t)r.dist_m * 36000u / moving_ms);
+    hist_add(dt, spd);
 
     if (!mv) return;
     vfilt = vfilt ? vfilt + (((int32_t)mv - vfilt) >> 3) : (int32_t)mv;
@@ -183,6 +211,7 @@ void ride_rider(uint32_t dt, uint8_t cad, int32_t w) {
     if (w >= 0) {
         rider_acc += (uint64_t)w * dt;
         r.rider_avg_w = (uint16_t)(rider_acc / pedal_ms);
+        r.rider_wh_x10 = (uint32_t)(rider_acc / 360000u);   /* W*ms -> Wh x10 */
         rider_filt += ((w << 4) - rider_filt) >> 3;            /* ~0.8 s at 100 ms steps */
         if (rider_filt >> 4 > r.rider_max_w) r.rider_max_w = (uint16_t)(rider_filt >> 4);
     }
