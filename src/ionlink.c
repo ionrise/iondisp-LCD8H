@@ -203,11 +203,15 @@ static void start_push_or_run(uint32_t now) {
         g_profile.family = c_family; g_profile.layout_id = c_layout; g_profile.layout_ver = c_layout_ver;
         g_profile.size = c_size;
         memcpy(g_profile.data, ctrl_blk, c_size);
+        if (c_source == ION_SRC_FLASH || c_source == ION_SRC_COMPILED) g_profile.base = cid;
+        /* an older controller firmware reports its measured observer values (motor detect) with the block's old
+         * CRC: sealed here, the push below corrects the controller too (it refused the stale block: E_INVALID) */
+        if (c_L) ion_layout_seal(c_L, g_profile.data);
         g_profile.synced = blk_id(g_profile.data);
-        if (c_source == ION_SRC_FLASH || c_source == ION_SRC_COMPILED) g_profile.base = g_profile.synced;
         profile_save();
         import_req = 0;
     }
+    if (c_L && same_layout()) ion_layout_seal(c_L, g_profile.data);   /* never push a block with a stale CRC */
     rw_off = 0;
     if (pushes < MAX_PUSHES && next_diff()) {
         pushes++;
