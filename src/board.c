@@ -92,12 +92,19 @@ void board_init(void) {
     pin_clr(PIN_BTN_POWER); pin_mode(PIN_BTN_POWER, GPIO_IN_PULL);   /* pull-down */
     for (volatile int i = 0; i < 2000; i++) {}                /* let the input settle */
     int soft = (csr & ((1u << 28) | (1u << 29))) != 0;        /* SFTRSTF | IWDGRSTF */
-    if (!soft && pin_read(PIN_BTN_POWER) != BTN_POWER_ACTIVE) {
-        for (;;) {}                                           /* not switched on: keep dark */
+    pin_t hold[] = { PIN_PWR_HOLD, PIN_PWR_HOLD3 };
+    /* the bootloader latched already (POWER was down right after reset; ODR is 0 after any reset): a short click
+     * released before this point is a switch-on too. Without this the display stayed dark with the power on */
+    int latched = PWR_HOLD_ACTIVE && ((hold[0].port->ODR >> hold[0].pin) & 1u);
+    if (!soft && !latched && pin_read(PIN_BTN_POWER) != BTN_POWER_ACTIVE) {
+        /* not switched on: a click shorter than the start-up, or the controller back-feeding us. Drive the hold
+         * outputs OFF (left floating they kept the power switch half on: controller running, display dark, no
+         * way to switch off) and wait for POWER: then a normal switch-on */
+        for (unsigned i = 0; i < 2; i++) { pin_write(hold[i], !PWR_HOLD_ACTIVE); pin_mode(hold[i], GPIO_OUT_PP); }
+        while (pin_read(PIN_BTN_POWER) != BTN_POWER_ACTIVE) {}
     }
 
     /* Latch power FIRST so the board stays on after the button is released. */
-    pin_t hold[] = { PIN_PWR_HOLD, PIN_PWR_HOLD3 };
     for (unsigned i = 0; i < 2; i++) {
         pin_write(hold[i], PWR_HOLD_ACTIVE);
         pin_mode(hold[i], GPIO_OUT_PP);
