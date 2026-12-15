@@ -1,12 +1,27 @@
-# iondisp: open firmware for the Kunteng KT-LCD8H (MM32F103RBT6 board)
+# iondisp: open firmware for the Kunteng KT-LCD8H
 
-Custom firmware for the Kunteng **KT-LCD8H** colour display, board revision
-`KT-LCD8H ... 2021-4-9` with a **MindMotion MM32F103RBT6** MCU.
+Custom firmware for the Kunteng **KT-LCD8H** colour display (ST7796 TFT, landscape 480×320). Two board revisions are
+supported: `KT-LCD8H ... 2021-4-9` with a **MindMotion MM32F103RBT6**, and the newer one with an **Artery AT32F415**
+(144 MHz).
 
-> **Status (2026-11-23): runs on real hardware.** The riding screen shows on the ST7796 TFT
-> (landscape 480×320), with backlight, power latch with long-press POWER off and 5-minute auto-off,
-> UP/DOWN/POWER buttons and battery voltage on PA5 (calibrated at 50.6 V). Not yet verified: the KT controller
-> link with a real controller (TX on PA9 is active).
+> **Status (2026-12-15): in use on a bike with an EBiCS controller over IONRISE.** Graphical UI with five screens,
+> Basic/Advanced menu, two-way settings sync with the controller, motor detect, UART bootloader for updates over the
+> controller cable. The KT and Bafang (serial) protocols are implemented but not yet tried with a real KT or Bafang
+> controller.
+>
+> Sister project for the Bafang DPC18 (CAN, STM32F205 and NXP i.MX RT boards):
+> [ionrise/iondisp-dpc18](https://github.com/ionrise/iondisp-dpc18).
+
+## Controller protocols
+
+Set in the menu (Advanced: PROTOCOL). All run over the display's controller cable (UART).
+
+| Setting | Protocol | Status |
+|---|---|---|
+| **IONRISE** | IONRISE ([protocol/IONRISE_PROTOCOL.md](protocol/IONRISE_PROTOCOL.md)), for EBiCS controllers: live data, settings sync both ways, controller profile, motor detect | in use |
+| **KT** | Kunteng, 9600 8N1: 13-byte frames to the controller every 100 ms, 12-byte replies | not tried with a KT controller |
+| **BAFANG** | Bafang serial display protocol (BBS02 / BBSHD, as in bbs-fw), 1200 baud: speed, current, status / errors; assist, walk, light, speed limit | not tried with a Bafang controller |
+| **AUTO** (default) | IONRISE; falls back to KT when no IONRISE controller answers within 3 s | |
 
 ## Prior art (checked Nov 2026)
 
@@ -132,44 +147,36 @@ switches off: switch it on again to start the new firmware. That is also when th
 
 ## Features (display)
 
-- Three screens (short POWER): riding, trip statistics, motor & battery with a 60 s power graph
+- **Five screens** (POWER click): riding, live power, trip statistics, battery, motor (the motor screen only when the
+  controller reports motor data)
 - Anti-aliased Roboto text in 4 sizes, Czech and English (Basic menu: LANGUAGE)
-- Trip statistics: distance, ride time, average / maximum speed, energy (Wh), consumption (Wh/km)
-- Battery state of charge: start value from the resting voltage (Li-ion curve), then coulomb counting
-  with the controller's current; range = remaining energy / consumption, "--" until the first acceleration
-  is over, the speed has settled and 300 m have been ridden
-- Night mode (backlight dimmed while the light is on), error log (newest 16, with odometer)
-- `make uisim` renders every screen on the PC (build/ui_sheet.png); `make sim` / `make sim-kt` test the protocol
-
-
-- **IONRISE boot logo** (from ionrise.one, 400×194 1-bit RLE, 2 KB) with backlight fade-in
-- **72 MHz** from the internal oscillator through the PLL (vendor `SetSysClockTo72_HSI` sequence)
-- Landscape 480×320 riding screen:
-  - battery icon with % and voltage
-  - large 7-segment speed with tenths, km/h or mph
-  - power in watts
-  - assist level with bars, light indicator, error code
-  - bottom line: trip, odometer, motor temperature or voltage (short POWER press cycles)
-- KT protocol at 9600 8N1: 13-byte display→controller frames every 100 ms; parses 12-byte controller frames
-- Assist 0–5, walk assist (hold DOWN), light (hold UP), power off (hold POWER, off on release), 5-minute idle auto-off
-- **Backlight brightness** with 18 kHz PWM on PA8 (TIM1_CH1), set in the menu
-- Settings menu (hold POWER+UP): brightness, units, wheel, max speed, cells, voltage calibration, P1–P5, C-parameters
+- Trip statistics: distance, ride time, average / maximum speed, energy (Wh), consumption (Wh/km); ride summary at switch-off
+- Battery state of charge: start value from the resting voltage (Li-ion curve), then coulomb counting with the
+  controller's current; cell count taken from the controller's full-charge voltage; range = remaining energy /
+  consumption, "--" until 300 m have been ridden
+- Night mode (backlight dimmed while the light is on), error log (newest 16, with odometer); a fault shows once, in red
+  on the bottom line
+- **IONRISE boot logo** with backlight fade-in
+- Buttons: UP / DOWN = assist 0..PAS LEVELS (3..9), UP hold = light, DOWN hold = walk assist, POWER click = next screen,
+  POWER hold = off on release. UP + DOWN held in the first 7 s = menu, later = INFO page (firmware, chip, controller,
+  link, errors)
+- Menu: Basic list (brightness, units, wheel, max speed, levels, language, ...) and Advanced (protocol, level %,
+  voltage calibration, every controller setting the connected EBiCS layout offers, controller actions, error log)
 - **Flash wear-levelling:** settings page rewritten only when a setting changes; odometer in a 128-entry
   append-only journal (one page erase per 128 saves)
 - **Independent watchdog** (~2 s; frozen while a debugger halts the core). A crash reboots the display,
   which re-latches its own power.
-- SWD stays available at all times (JTAG off, SWD on), so no boot delay is needed
+- SWD stays available at all times, so no boot delay is needed
+- `make uisim` renders every screen on the PC (build/ui_*.png); `make sim` / `make sim-kt` test the protocol code on the PC
 
 The logo is generated with `python tools/mklogo.py assets/ionrise-logo-white.png 400 > src/logo_data.h`.
 
 ## Things to check on real hardware (marked VERIFY in code)
 
-- MM32 UART and ADC register bits in `src/mm32f103.h`. They are written from the MindMotion layout; check against the RM.
-- The reset clock is assumed to be 8 MHz. If the baud rate is off, measure TX with a scope or logic analyser and adjust `F_CPU`.
-- `KT_TX_CRC_XOR` (default 2): it must match what your controller expects.
-  If you run EBiCS, compare it with `display_kunteng.c`.
-- Meaning of controller byte B7 (flags) and the B9 temperature offset.
-- The minimal LCD init only uses MIPI DCS commands. Swap in the vendor sequence for correct gamma and colours.
+- `KT_TX_CRC_XOR` (default 2): it must match what your KT controller expects.
+  If you run EBiCS in KT mode, compare it with `display_kunteng.c`.
+- KT: meaning of controller byte B7 (flags) and the B9 temperature offset.
+- Bafang serial: the whole protocol, against a real BBS controller.
 
 ## Preparing a new (stock) LCD8H
 
