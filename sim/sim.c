@@ -110,7 +110,16 @@ static void ctrl_boot(void) {                        /* what the firmware does a
 }
 
 /* port hooks */
-void ionc_port_send(const uint8_t *f, uint8_t n) { for (uint8_t i = 0; i < n; i++) line_put(&to_disp, f[i]); }
+static int short_read, hello_count;
+void ionc_port_send(const uint8_t *f, uint8_t n) {
+    uint8_t buf[ION_MAX_FRAME];
+    if (f[2] == (ION_CMD_HELLO | ION_RESP)) hello_count++;
+    if (short_read && f[2] == (ION_CMD_SET_READ | ION_RESP) && n > 10) {
+        short_read = 0;
+        n = ion_build(buf, f[2], f[3], f + 4, 4); /* one data byte, valid frame */
+        f = buf;
+    }
+    for (uint8_t i = 0; i < n; i++) line_put(&to_disp, f[i]); }
 uint32_t ionc_port_random(void) { return (uint32_t)rand() * 2654435761u ^ now_ms; }
 uint8_t ionc_port_source(void) { return (uint8_t)c_source; }
 uint8_t ionc_port_motor_stopped(void) { return 1; }
@@ -240,6 +249,13 @@ int main(void) {
     CHECK(c_last_ctrl[ION_TQ_ASSIST] == 153 && c_last_ctrl[ION_TQ_LEVEL] == 3 && c_last_ctrl[ION_TQ_FLAGS] == ION_CF_LIGHT,
           "control reaches the controller (assist %u, level %u, flags %02X)", c_last_ctrl[0], c_last_ctrl[1], c_last_ctrl[3]);
 
+    reset_world();
+    hello_count = 0;
+    short_read = 1;
+    run(3000);
+    CHECK(!short_read && hello_count >= 2 && ionlink_state() == IL_RUN && !memcmp(g_profile.data, c_active, BLK),
+          "recovers after a short settings response");
+
     /* 2. live setting change */
     printf("\n[2] change a live setting from the menu\n");
 #ifdef SIM_KT
@@ -259,6 +275,12 @@ int main(void) {
     CHECK(ionlink_comm_ok(), "link up afterwards");
 
 #ifndef SIM_KT
+    set_field("PHASE CUR", 280);
+    ionlink_profile_changed();
+    reb0 = c_reboots;
+    run(4000);
+    CHECK(c_reboots == reb0 + 1 && !memcmp(c_active, g_profile.data, BLK),
+          "phase current change reloads protection and ramp settings via reboot");
     /* 3. reboot-only setting */
     printf("\n[3] change a reboot-only setting (gear ratio)\n");
     set_field("GEAR RATIO", 5);

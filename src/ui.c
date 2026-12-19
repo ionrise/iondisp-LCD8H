@@ -40,7 +40,10 @@ static ui_data_t ld;                     /* last data: the static parts of a scr
 
 static int changed(int id, const char *key) {
     if (!strcmp(cache[id], key)) return 0;
-    strncpy(cache[id], key, sizeof cache[id] - 1);
+    size_t n = strlen(key);
+    if (n >= sizeof cache[id]) n = sizeof cache[id] - 1;
+    memcpy(cache[id], key, n);
+    cache[id][n] = 0;
     return 1;
 }
 
@@ -236,7 +239,7 @@ static void draw_main(const ui_data_t *d) {
     uint8_t pct = d->batt_pct > 100 ? 100 : d->batt_pct;
     uint16_t bc = pct > 20 ? C_WHITE : pct > 10 ? C_YELLOW : C_RED;
     snprintf(s, sizeof s, "%u", pct);
-    snprintf(key, sizeof key, "%s%04x", s, bc);
+    snprintf(key, sizeof key, "%u%04x", pct, bc);
     if (changed(2, key))
         ui_vu(4, 132, 20, 72, 68, 0, s, "%", &font_a, &font_s, bc, C_LABEL, 2);
 

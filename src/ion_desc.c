@@ -18,7 +18,8 @@
 #define FLAGR(n, b, f, role)   {n, 8, DT_FLAG32, b, 1, 1, 0, "", 0, 1, 1, f, role}
 
 static const ion_desc_t ebics_v1[] = {
-    CUR("PHASE CUR",   12, 600, B, ROLE_PHASE_CURRENT),
+    /* The Lishui derives the trip threshold and ramp step at boot. */
+    CUR("PHASE CUR",   12, 600, B | R, ROLE_PHASE_CURRENT),
     MA ("BATT CUR",    16, 600, B, ROLE_BATT_CURRENT),
     CUR("REGEN CUR",   20, 300, 0, 0),
     MA ("REGEN MAX",   24, 300, B, ROLE_REGEN_CURRENT),
@@ -50,7 +51,7 @@ static const ion_desc_t ebics_v1[] = {
     NUM("OBS FLUX",    144, -2147483647, 2147483647, 1, R),
     NUM("OBS GAMMA",   148, 0, 31, 1, R),
     {"OBS ANGLE",   152, DT_I32, 0, 1800, 2147483647, 1, "°", -1800, 1800, 5, 0, 0},
-    {"CUR RAMP",    156, DT_I32, 0, 1, 1, 0, "ms", 0, 10000, 50, 0, 0},
+    {"CUR RAMP",    156, DT_I32, 0, 1, 1, 0, "ms", 0, 10000, 50, R, 0},
     CUR("FW CUR",      160, 1500, 0, 0),
     MA ("FW BATT",     164, 600, 0, 0),
     {"FW RAMP",     168, DT_I32, 0, 1, 1, 0, "ms", 1, 10000, 50, 0, 0},

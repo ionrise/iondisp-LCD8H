@@ -240,8 +240,9 @@ static void handle_resp(uint32_t now) {
         if (len < 20 || p[0] != ION_PROTO_MAJOR) { link_restart(now); return; }
         c_family = p[2]; c_fwver = ion_get16(p + 4); c_layout = p[6]; c_layout_ver = p[7];
         c_size = ion_get16(p + 8); c_source = p[10]; c_caps = ion_get16(p + 12);
-        if (ion_get16(p + 14) != ion_proof(nonce_d, c_family) || c_size > 256) { link_restart(now); return; }
+        if (ion_get16(p + 14) != ion_proof(nonce_d, c_family) || !c_size || c_size > sizeof ctrl_blk) { link_restart(now); return; }
         c_L = ion_layout_find(c_layout, c_layout_ver);
+        if (c_L && c_L->size != c_size) { c_L = 0; link_restart(now); return; }
         uint8_t a[3];
         ion_put16(a, ion_proof(ion_get32(p + 16), ION_DISPLAY_IONDISP_LCD8H));
         a[2] = ION_DISPLAY_IONDISP_LCD8H;
@@ -266,6 +267,8 @@ static void handle_resp(uint32_t now) {
     case ION_CMD_SET_READ: {
         if (len < 4 || p[0] != ION_OK || ion_get16(p + 1) != rw_off) { link_restart(now); return; }
         uint8_t n = (uint8_t)(len - 3);
+        /* A partial integrity read must never count as a matching profile. */
+        if (n != last_payload[3] || rw_off + n > c_size) { link_restart(now); return; }
         if (chunk_r < CHUNK_READ) chunk_r = (uint8_t)(chunk_r + 8u > CHUNK_READ ? CHUNK_READ : chunk_r + 8u);
         if (check_only) {
             check_only = 0;
@@ -341,6 +344,7 @@ static void handle_resp(uint32_t now) {
 /* ---------------- public ---------------- */
 void ionlink_init(void) {
     profile_load();
+    memset(&tel, 0, sizeof tel);  /* no stale speed after a protocol restart */
     memset(&rx, 0, sizeof rx);
     frame_ready = 0;
     pushes = 0;
