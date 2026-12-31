@@ -92,6 +92,9 @@ const ion_telem_t *ionlink_telem(void) { return &sim_tel; }
 void ionlink_profile_changed(void) {}
 void ionlink_import(void) {}
 void ionlink_action(uint8_t a) { (void)a; }
+uint8_t ionlink_abs_range(void) { return 0; }
+int32_t ionlink_abs_owner_ma(void) { return 48000; }
+void ionlink_abs_range_clear(void) {}
 
 static void defaults(void) {
     memset(&g_set, 0, sizeof g_set);
@@ -109,6 +112,7 @@ static void defaults(void) {
         if (!strcmp(d->name, "WHEEL")) ion_desc_set(d, g_profile.data, 2070);
         if (!strcmp(d->name, "THROTTLE")) ion_desc_set(d, g_profile.data, 1);
         if (!strcmp(d->name, "WALK CUR")) ion_desc_set(d, g_profile.data, 80);
+        if (!strcmp(d->name, "PHASE TRIP")) ion_desc_set(d, g_profile.data, 480);
     }
 }
 

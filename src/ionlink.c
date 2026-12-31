@@ -28,6 +28,8 @@ static volatile uint8_t frame_ready;
 static uint8_t frame[ION_MAX_FRAME];
 
 static uint8_t state, seq, waiting, misses, comm_ok, ever_linked, rejected, pushes, import_req;
+static uint8_t abs_range, abs_reread;             /* APPLY RANGE: re-read offset 200, revert the shown value */
+static int32_t owner_abs_ma;                      /* owner ceiling, learned from flash/compiled block */
 static uint32_t t_sent, t_next, t_timeout, t_last_tel;
 static uint32_t nonce_d;
 static ion_telem_t tel;
@@ -50,6 +52,7 @@ static void profile_load(void) {
     il_profile_read(&g_profile, sizeof g_profile);
     if (g_profile.magic != PROFILE_MAGIC || g_profile.crc != prof_crc() || g_profile.size > 256)
         memset(&g_profile, 0, sizeof g_profile);
+    if (g_profile.reserved2) owner_abs_ma = g_profile.reserved2;
 }
 
 static void profile_save(void) {
@@ -149,6 +152,38 @@ static void req_read(void) {
     send(ION_CMD_SET_READ, p, 4);
 }
 
+static void note_owner_ceiling(void) {
+    int32_t v;
+    if (c_layout != ION_LAYOUT_EBICS_V1 || c_size != 256) return;
+    if (c_source != ION_SRC_FLASH && c_source != ION_SRC_COMPILED) return;
+    v = ion_abs_get_ma(ctrl_blk);
+    if (v > 0) {
+        owner_abs_ma = v;                        /* flashed / compiled trip is the owner value */
+        if (owner_abs_ma > 65535) owner_abs_ma = 65535;
+        if (g_profile.reserved2 != (uint16_t)owner_abs_ma) {
+            g_profile.reserved2 = (uint16_t)owner_abs_ma;
+            if (ionlink_profile_valid()) profile_save();
+        }
+    }
+}
+
+static void req_abs_reread(void) {
+    uint8_t p[4] = {ION_SPACE_ACTIVE, 0, 0, 4};
+    ion_put16(p + 1, ION_ABS_OFF);
+    abs_reread = 1;
+    send(ION_CMD_SET_READ, p, 4);
+}
+
+static void revert_abs_from_controller(const uint8_t *four) {
+    memcpy(g_profile.data + ION_ABS_OFF, four, 4);
+    memcpy(ctrl_blk + ION_ABS_OFF, four, 4);
+    if (c_L) ion_layout_seal(c_L, g_profile.data);
+    g_profile.synced = blk_id(g_profile.data);
+    profile_save();
+    abs_range = 1;
+    rejected = 0;
+}
+
 /* next chunk of the profile that differs from the controller block, from rw_off on; 0 = none left */
 static uint8_t next_diff(void) {
     while (rw_off < c_size) {
@@ -208,6 +243,7 @@ static void start_push_or_run(uint32_t now) {
          * CRC: sealed here, the push below corrects the controller too (it refused the stale block: E_INVALID) */
         if (c_L) ion_layout_seal(c_L, g_profile.data);
         g_profile.synced = blk_id(g_profile.data);
+        if (owner_abs_ma > 0) g_profile.reserved2 = (uint16_t)owner_abs_ma;
         profile_save();
         import_req = 0;
     }
@@ -265,6 +301,20 @@ static void handle_resp(uint32_t now) {
         return;
 
     case ION_CMD_SET_READ: {
+        if (abs_reread) {
+            abs_reread = 0;
+            if (len < 7 || p[0] != ION_OK || ion_get16(p + 1) != ION_ABS_OFF || (uint8_t)(len - 3) != 4) {
+                /* fall back to the last active block we already hold */
+                revert_abs_from_controller(ctrl_blk + ION_ABS_OFF);
+                state = IL_RUN;
+                t_next = now;
+                return;
+            }
+            revert_abs_from_controller(p + 3);
+            state = IL_RUN;
+            t_next = now;
+            return;
+        }
         if (len < 4 || p[0] != ION_OK || ion_get16(p + 1) != rw_off) { link_restart(now); return; }
         uint8_t n = (uint8_t)(len - 3);
         /* A partial integrity read must never count as a matching profile. */
@@ -274,6 +324,7 @@ static void handle_resp(uint32_t now) {
             check_only = 0;
             if (!memcmp(p + 3, g_profile.data + rw_off, n)) {   /* same block as our profile */
                 memcpy(ctrl_blk, g_profile.data, c_size);
+                note_owner_ceiling();
                 uint32_t id = blk_id(g_profile.data);
                 uint8_t own = (c_source == ION_SRC_FLASH || c_source == ION_SRC_COMPILED);
                 if (g_profile.synced != id || (own && g_profile.base != id)) {
@@ -292,6 +343,7 @@ static void handle_resp(uint32_t now) {
         memcpy(ctrl_blk + rw_off, p + 3, n);
         rw_off += n;
         if (rw_off < c_size) { req_read(); return; }
+        note_owner_ceiling();
         start_push_or_run(now);
         return;
     }
@@ -305,8 +357,14 @@ static void handle_resp(uint32_t now) {
         return;
 
     case ION_CMD_SET_APPLY:
+        if (len >= 1 && p[0] == ION_E_RANGE && c_layout == ION_LAYOUT_EBICS_V1 && c_size == 256) {
+            /* controller refused the absolute max current and changed nothing: read offset 200 back */
+            req_abs_reread();
+            return;
+        }
         if (len < 1 || p[0] != ION_OK) { rejected = 1; state = IL_RUN; t_next = now; return; }
         rejected = 0;
+        abs_range = 0;
         g_profile.synced = blk_id(g_profile.data);           /* both sides agree on this block now */
         profile_save();
         if (apply_mode & ION_APPLY_REBOOT) { link_restart(now + 700); return; }   /* controller restarts */
@@ -343,11 +401,14 @@ static void handle_resp(uint32_t now) {
 
 /* ---------------- public ---------------- */
 void ionlink_init(void) {
+    owner_abs_ma = 0;
     profile_load();
     memset(&tel, 0, sizeof tel);  /* no stale speed after a protocol restart */
     memset(&rx, 0, sizeof rx);
     frame_ready = 0;
     pushes = 0;
+    abs_range = 0;
+    abs_reread = 0;
     il_uart_attach(1);
     link_restart(il_millis());
     t_next = il_millis() + 50;
@@ -387,6 +448,8 @@ void ionlink_poll(uint32_t now) {
             } else if (state == IL_PUSH) {
                 chunk_w = (uint8_t)(chunk_w / 2 < CHUNK_MIN ? CHUNK_MIN : chunk_w / 2);
                 req_write();
+            } else if (abs_reread) {
+                req_abs_reread();
             } else {
                 transmit();
             }
@@ -431,6 +494,9 @@ uint8_t ionlink_comm_ok(void) { return comm_ok && state != IL_HELLO && state != 
 uint8_t ionlink_ever_linked(void) { return ever_linked; }
 const ion_telem_t *ionlink_telem(void) { return &tel; }
 uint8_t ionlink_settings_rejected(void) { return rejected; }
+uint8_t ionlink_abs_range(void) { return abs_range; }
+int32_t ionlink_abs_owner_ma(void) { return owner_abs_ma; }
+void ionlink_abs_range_clear(void) { abs_range = 0; }
 uint16_t ionlink_caps(void) { return c_caps; }
 uint8_t ionlink_family(void) { return c_family; }
 uint16_t ionlink_fw_version(void) { return c_fwver; }
@@ -447,6 +513,7 @@ void ionlink_profile_changed(void) {
     if (L) ion_layout_seal(L, g_profile.data);
     profile_save();
     pushes = 0;                                    /* allow a new push for this change */
+    abs_range = 0;
 }
 
 void ionlink_import(void) { import_req = 1; pushes = 0; }

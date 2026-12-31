@@ -1,7 +1,7 @@
 /*
  * menu.c - settings menu: one long Basic list, and an Advanced list. Czech / English.
  *
- *   BASIC    : PAS levels, speed limit, wheel, battery / phase / regen current, throttle, legal mode,
+ *   BASIC    : PAS levels, speed limit, wheel, battery / phase / regen current, max phase current, throttle, legal mode,
  *              brightness, night brightness, units, language, auto off, battery cells, battery Ah,
  *              trip reset
  *   ADVANCED : controller info, protocol, level 1..n %, display battery calibration, every controller
@@ -73,7 +73,7 @@ static const disp_t D[] = {
 static const char *const act_name[] = {"IMPORT CTRL", "HALL DETECT", "MOTOR DETECT", "CTRL REBOOT", "CLEAR ERRORS",
                                        "TRIP RESET", "DISPLAY RESET", "CLEAR LOG", "- CONTROLLER -", ""};
 static const char *const role_name[] = {"", "SPEED LIM", "WHEEL", "BATT CUR", "PHASE CUR", "REGEN CUR",
-                                        "THROTTLE", "LEGAL MODE"};
+                                        "THROTTLE", "LEGAL MODE", "WALK CUR", "PHASE TRIP"};
 
 typedef struct { uint8_t kind, idx; } entry_t;
 static entry_t E[170];
@@ -109,7 +109,7 @@ static void build(void) {
     n_entries = 0;
     if (!page_adv) {
         add(K_DISP, 0);
-        for (uint8_t r = ROLE_SPEED_LIMIT; r <= ROLE_WALK_CURRENT; r++) if (role_desc(r)) add(K_ROLE, r);
+        for (uint8_t r = ROLE_SPEED_LIMIT; r <= ROLE_ABS_CURRENT; r++) if (role_desc(r)) add(K_ROLE, r);
         if (g_set.proto == PROTO_KT || g_set.proto == PROTO_BAFANG) { add(K_DISP, 7); add(K_DISP, 8); }
         add(K_DISP, 25);
         add(K_DISP, 1);
@@ -206,6 +206,13 @@ static void line_text(const entry_t *e, char *name, char *val) {
         snprintf(name, 32, "%s%s", tr_name(d->name), (d->flags & DF_REBOOT) ? " *" : "");
         int32_t v = ion_desc_get(d, g_profile.data);
         if (d->type == DT_FLAG32 || d->type == DT_FLAG8) strcpy(val, tr(v ? S_ON : S_OFF));
+        else if ((d->flags & DF_UNSET0) && v == 0) {
+            int32_t own = ionlink_abs_owner_ma();
+            if (own > 0)
+                snprintf(val, 24, "%s %ld.%ld A", tr_name("UNSET"), (long)(own / 1000), (long)((own / 100) % 10));
+            else strcpy(val, tr_name("UNSET"));
+            if (!g_set.lang) for (char *c = val; *c; c++) if (*c == '.') *c = ',';
+        }
         else {
             ion_desc_format(d, v, val, 24);
             if (!g_set.lang) for (char *c = val; *c; c++) if (*c == '.') *c = ',';   /* Czech decimal comma */
@@ -254,9 +261,12 @@ static void draw(void) {
     }
     char hdr[96];
     uint32_t mv = vbat_mv();
-    snprintf(hdr, sizeof hdr, "%s   %lu%c%lu V   %u/%u", tr(page_adv ? S_ADVANCED : S_SETTINGS),
-             (unsigned long)(mv / 1000), g_set.lang ? '.' : ',', (unsigned long)((mv / 100) % 10), sel + 1, n_entries);
-    font_draw_box(10, 8, 460, hdr, &font_m, C_CYAN, C_BLACK, 0);
+    if (ionlink_abs_range())
+        snprintf(hdr, sizeof hdr, "%s   %s", tr(page_adv ? S_ADVANCED : S_SETTINGS), tr_name("TRIP RANGE"));
+    else
+        snprintf(hdr, sizeof hdr, "%s   %lu%c%lu V   %u/%u", tr(page_adv ? S_ADVANCED : S_SETTINGS),
+                 (unsigned long)(mv / 1000), g_set.lang ? '.' : ',', (unsigned long)((mv / 100) % 10), sel + 1, n_entries);
+    font_draw_box(10, 8, 460, hdr, &font_m, ionlink_abs_range() ? C_YELLOW : C_CYAN, C_BLACK, 0);
 }
 
 static void first_selectable(void) { sel = 0; while (sel < n_entries - 1 && skip(&E[sel])) sel++; }
@@ -310,7 +320,31 @@ static void change(int dir, uint8_t big) {
     case K_ROLE: case K_CTRL: {
         const ion_desc_t *d = e->kind == K_ROLE ? role_desc(e->idx) : &ionlink_layout()->items[e->idx];
         if (!d) break;
-        ion_desc_set(d, g_profile.data, ion_desc_get(d, g_profile.data) + dir * d->step * mult);
+        if (d->flags & DF_UNSET0) {
+            int32_t v = ion_desc_get(d, g_profile.data);
+            int32_t mx = d->max, mn = d->min, own = ionlink_abs_owner_ma();
+            const ion_desc_t *ph = role_desc(ROLE_PHASE_CURRENT);
+            if (mn < 50) mn = 50;                                /* owner range starts at 5.0 A */
+            if (ph) {
+                int32_t p = ion_desc_get(ph, g_profile.data);    /* trip must stay at or above phase current */
+                if (p > mn) mn = p;
+            }
+            if (own > 0 && own / 100 < mx) mx = own / 100;       /* display may only lower the owner trip */
+            if (mx < mn) mx = mn;
+            if (dir > 0) {
+                v = (v <= 0) ? mn : v + d->step * mult;
+                if (v > mx) v = mx;
+            } else {
+                if (v <= mn) v = 0;                              /* back to unset / owner default */
+                else {
+                    v -= d->step * mult;
+                    if (v < mn) v = mn;
+                }
+            }
+            ion_desc_set(d, g_profile.data, v);
+        } else {
+            ion_desc_set(d, g_profile.data, ion_desc_get(d, g_profile.data) + dir * d->step * mult);
+        }
         ctrl_dirty = 1;
         break;
     }
@@ -580,6 +614,12 @@ uint8_t menu_handle(uint32_t dt) {
             else if (E[sel].kind != K_ROLE || role_desc(E[sel].idx)) editing = 1;
         }
     }
-    if (!confirm_act && !prog_act && !dig_on) draw();
+    if (!confirm_act && !prog_act && !dig_on) {
+        static uint8_t range_drawn;
+        if (ionlink_abs_range()) {
+            if (!range_drawn) { memset(drawn, 0, sizeof drawn); range_drawn = 1; }
+        } else range_drawn = 0;
+        draw();
+    }
     return 1;
 }
