@@ -62,6 +62,8 @@ static const ion_desc_t ebics_v1[] = {
     {"ASSIST 3",    182, DT_U8, 0, 1, 1, 0, "%", 0, 100, 1, 0, 0},
     {"ASSIST 4",    183, DT_U8, 0, 1, 1, 0, "%", 0, 100, 1, 0, 0},
     {"ASSIST 5",    184, DT_U8, 0, 1, 1, 0, "%", 0, 100, 1, 0, 0},
+    /* offset 200, mA. 0 = unset (owner / board default). Editor max is generous; RANGE is the real check. */
+    {"PHASE TRIP",  200, DT_I32, 0, 1, 100, 1, "A", 1, 2000, 5, B | DF_UNSET0, ROLE_ABS_CURRENT},
     FLAGR("THROTTLE",   0, B, ROLE_THROTTLE),
     FLAGR("LEGAL MODE", 1, B, ROLE_LEGAL),
     FLAG("TORQUE SENS", 2, R),
@@ -138,13 +140,28 @@ static void raw_put(const ion_desc_t *d, uint8_t *b, int32_t v) {
     }
 }
 
+int32_t ion_abs_get_ma(const uint8_t *block) {
+    const uint8_t *p = block + ION_ABS_OFF;
+    return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
+}
+
+void ion_abs_put_ma(uint8_t *block, int32_t ma) {
+    uint8_t *p = block + ION_ABS_OFF;
+    p[0] = (uint8_t)ma; p[1] = (uint8_t)(ma >> 8); p[2] = (uint8_t)(ma >> 16); p[3] = (uint8_t)(ma >> 24);
+}
+
 int32_t ion_desc_get(const ion_desc_t *d, const uint8_t *block) {
     int32_t raw = raw_get(d, block);
     if (d->type == DT_FLAG32 || d->type == DT_FLAG8) return (raw >> d->bit) & 1;
+    if ((d->flags & DF_UNSET0) && raw == 0) return 0;
     return (int32_t)((int64_t)raw * d->mul / d->div);
 }
 
 void ion_desc_set(const ion_desc_t *d, uint8_t *block, int32_t shown) {
+    if ((d->flags & DF_UNSET0) && shown <= 0) {
+        raw_put(d, block, 0);
+        return;
+    }
     if (shown < d->min) shown = d->min;
     if (shown > d->max) shown = d->max;
     if (d->type == DT_FLAG32 || d->type == DT_FLAG8) {
@@ -160,6 +177,7 @@ void ion_desc_set(const ion_desc_t *d, uint8_t *block, int32_t shown) {
 
 void ion_desc_format(const ion_desc_t *d, int32_t v, char *out, int n) {
     if (d->type == DT_FLAG32 || d->type == DT_FLAG8) { snprintf(out, n, "%s", v ? "ON" : "OFF"); return; }
+    if ((d->flags & DF_UNSET0) && v == 0) { snprintf(out, n, "UNSET"); return; }
     if (d->dec == 1) {
         int32_t a = v < 0 ? -v : v;
         snprintf(out, n, "%s%ld.%ld %s", v < 0 ? "-" : "", (long)(a / 10), (long)(a % 10), d->unit);
@@ -184,6 +202,7 @@ void ion_layout_seal(const ion_layout_t *L, uint8_t *b) {
         if ((b[9] & 1) && (int32_t)((uint32_t)b[132] | (uint32_t)b[133] << 8 | (uint32_t)b[134] << 16 | (uint32_t)b[135] << 24) < 1) {
             b[132] = 3000 & 0xFF; b[133] = 3000 >> 8; b[134] = 0; b[135] = 0;
         }
+        /* CRC-32 covers bytes 0..251, including the phase trip at 200. Do not touch 200..203 here. */
         uint32_t c = ion_crc32(b, 252);
         b[252] = (uint8_t)c; b[253] = (uint8_t)(c >> 8); b[254] = (uint8_t)(c >> 16); b[255] = (uint8_t)(c >> 24);
     } else if (L->layout_id == 2) {

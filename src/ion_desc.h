@@ -10,10 +10,17 @@ enum { DT_I32, DT_U32, DT_U16, DT_U8, DT_I8, DT_FLAG32, DT_FLAG8 };
 
 #define DF_REBOOT  0x01   /* only takes effect after a controller reboot */
 #define DF_BASIC   0x02   /* also shown on the Basic page */
+#define DF_UNSET0  0x04   /* stored 0 is valid and means unset (phase trip / owner default) */
 
 /* roles let the Basic page find the same setting in different layouts */
 enum { ROLE_NONE, ROLE_SPEED_LIMIT, ROLE_WHEEL_MM, ROLE_BATT_CURRENT, ROLE_PHASE_CURRENT,
-       ROLE_REGEN_CURRENT, ROLE_THROTTLE, ROLE_LEGAL, ROLE_WALK_CURRENT };
+       ROLE_REGEN_CURRENT, ROLE_THROTTLE, ROLE_LEGAL, ROLE_WALK_CURRENT, ROLE_ABS_CURRENT };
+
+/* EBiCS layout 0x01: phase overcurrent trip at offset 200, CRC-32 at 252.
+ * The controller validates the value and answers RANGE; the display does not hard-code amp bounds. */
+#define ION_ABS_OFF          200
+#define ION_ABS_CRC_OFF      252
+#define ION_SETTINGS_SIZE    256
 
 typedef struct {
     const char *name;     /* <= 12 chars, shown in the menu */
@@ -41,7 +48,12 @@ int32_t ion_desc_get(const ion_desc_t *d, const uint8_t *block);          /* sho
 void    ion_desc_set(const ion_desc_t *d, uint8_t *block, int32_t shown);
 void    ion_desc_format(const ion_desc_t *d, int32_t shown, char *out, int n); /* "25.0 A" */
 
-/* recompute the block's own integrity field (CRC-32 / KT checksum) */
+/* phase trip: little-endian int32 mA at offset 200. 0 = unset (owner / board default). */
+int32_t ion_abs_get_ma(const uint8_t *block);
+void    ion_abs_put_ma(uint8_t *block, int32_t ma);
+
+/* recompute the block's own integrity field (CRC-32 / KT checksum).
+ * Bytes 200..203 are left unchanged so an older edit path cannot wipe the field. */
 void    ion_layout_seal(const ion_layout_t *L, uint8_t *block);
 uint32_t ion_crc32(const uint8_t *p, uint32_t n);
 

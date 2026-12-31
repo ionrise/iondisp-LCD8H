@@ -68,6 +68,9 @@ static uint8_t c_handoff[BLK]; static int c_handoff_valid;
 const ionc_info_t ionc_info = { FAMILY, 0, 0x0203, LAYOUT, 1, BLK, CAPS, c_active, c_staging };
 
 static int c_reboot_pending, c_reboots, c_link_lost_calls, c_reject_all, c_source;
+#ifndef SIM_KT
+static int32_t c_owner_abs_ma = 48000;           /* owner phase trip, from flash/config at boot */
+#endif
 static uint8_t c_last_ctrl[ION_TQ_LEN];
 static uint32_t c_telem_count;
 static uint8_t c_sent_tel[64][ION_TR_LEN];          /* history of telemetry payloads sent */
@@ -106,6 +109,12 @@ static void make_default_block(uint8_t *b) {
 static void ctrl_boot(void) {                        /* what the firmware does at power-up / reset */
     if (c_handoff_valid) { memcpy(c_active, c_handoff, BLK); c_handoff_valid = 0; c_source = ION_SRC_DISPLAY; }
     else { memcpy(c_active, c_flash, BLK); c_source = ION_SRC_FLASH; }
+#ifndef SIM_KT
+    {   /* owner trip is the flashed block, or the 48 A board default when the field is unset */
+        int32_t stored = (int32_t)ion_get32(c_flash + 200);
+        c_owner_abs_ma = stored > 0 ? stored : 48000;
+    }
+#endif
     ionc_init();
 }
 
@@ -140,6 +149,12 @@ void ionc_port_telemetry(uint8_t *r) {
 }
 uint8_t ionc_port_apply(uint8_t mode) {
     if (c_reject_all || !blk_valid(c_staging)) return ION_E_INVALID;
+#ifndef SIM_KT
+    {   /* display may leave 0 or lower the trip; RANGE is the controller's validity check */
+        int32_t stored = (int32_t)ion_get32(c_staging + 200);
+        if (stored != 0 && (stored < 0 || stored > c_owner_abs_ma)) return ION_E_RANGE;
+    }
+#endif
     if ((mode & ION_APPLY_LIVE) && !(CAPS & ION_CAP_LIVE_APPLY)) return ION_E_UNSUPPORTED;
     if ((mode & ION_APPLY_PERSIST) && !(CAPS & ION_CAP_PERSIST)) return ION_E_UNSUPPORTED;
     if (mode & ION_APPLY_PERSIST) memcpy(c_flash, c_staging, BLK);
@@ -290,6 +305,53 @@ int main(void) {
     CHECK(c_reboots == reb0 + 1, "controller rebooted once (RAM hand-off)");
     CHECK(!memcmp(c_active, g_profile.data, BLK) && c_source == ION_SRC_DISPLAY, "booted with the display's block");
     CHECK(ionlink_state() == IL_RUN && ionlink_comm_ok(), "display re-linked after the reboot");
+
+    /* 3b. absolute max current: encode, CRC, preserve, lower, RANGE revert */
+    printf("\n[3b] absolute max current (offset 200, CRC-32, RANGE)\n");
+    {   const ion_layout_t *L = ion_layout_find(1, 1);
+        uint8_t blk[256], saved[4];
+        uint32_t crc0, crc1;
+        memcpy(blk, c_active, 256);
+        CHECK(ion_abs_get_ma(blk) == 0, "imported field is unset (0)");
+        memcpy(saved, blk + 200, 4);
+        set_field("SPEED LIM", 28);
+        CHECK(!memcmp(g_profile.data + 200, saved, 4), "editing another field preserves bytes 200..203");
+        ion_abs_put_ma(blk, 22500);
+        ion_layout_seal(L, blk);
+        crc1 = ion_get32(blk + 252);
+        CHECK(ion_abs_get_ma(blk) == 22500, "encode 22.5 A as 22500 mA little endian");
+        CHECK(crc1 == ion_crc32(blk, 252), "CRC-32 at 252 covers the new field");
+        ion_abs_put_ma(blk, 0);
+        ion_layout_seal(L, blk);
+        crc0 = ion_get32(blk + 252);
+        CHECK(crc0 != crc1, "changing offset 200 changes the block CRC");
+        ionlink_profile_changed();
+        run(3000);
+        CHECK(!memcmp(c_active, g_profile.data, BLK) && blk_valid(c_active), "speed change pushed, abs field still preserved");
+    }
+    set_field("PHASE TRIP", 200);                    /* 20.0 A */
+    ionlink_profile_changed();
+    run(3000);
+    CHECK(ion_abs_get_ma(c_active) == 20000 && blk_valid(c_active), "lowered trip applied live (20000 mA)");
+    CHECK(ion_abs_get_ma(g_profile.data) == 20000, "profile keeps 20000 mA");
+    c_owner_abs_ma = 110000;                         /* board can measure up to ~110 A */
+    set_field("PHASE TRIP", 800);                    /* 80.0 A: above the old 60 A clamp */
+    ionlink_profile_changed();
+    run(3000);
+    CHECK(ion_abs_get_ma(c_active) == 80000 && blk_valid(c_active), "80 A trip is not clamped to 60 A");
+    {   int32_t before = ion_abs_get_ma(c_active);
+        c_owner_abs_ma = 80000;                      /* owner trip now 80 A */
+        set_field("PHASE TRIP", 1000);               /* 100.0 A: above the owner trip */
+        ionlink_profile_changed();
+        run(4000);
+        CHECK(ionlink_abs_range(), "RANGE reply is reported");
+        CHECK(ion_abs_get_ma(c_active) == before, "controller kept the previous trip");
+        CHECK(ion_abs_get_ma(g_profile.data) == before, "display reverted to the controller value");
+        CHECK(blk_valid(g_profile.data), "profile CRC resealed after the revert");
+        CHECK(ionlink_comm_ok(), "link stays up after RANGE");
+        ionlink_abs_range_clear();
+        c_owner_abs_ma = 48000;
+    }
 #endif
 
     /* 4. power cycle of the controller: display pushes its profile again */

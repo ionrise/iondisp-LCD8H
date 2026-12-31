@@ -47,6 +47,9 @@ uint8_t  ionlink_comm_ok(void);                  /* telemetry is flowing */
 uint8_t  ionlink_ever_linked(void);
 const ion_telem_t *ionlink_telem(void);
 uint8_t  ionlink_settings_rejected(void);
+uint8_t  ionlink_abs_range(void);                 /* SET_APPLY returned RANGE for the phase trip */
+int32_t  ionlink_abs_owner_ma(void);              /* owner trip from the controller's own block, 0 unknown */
+void     ionlink_abs_range_clear(void);
 uint16_t ionlink_caps(void);
 uint8_t  ionlink_family(void);
 uint16_t ionlink_fw_version(void);

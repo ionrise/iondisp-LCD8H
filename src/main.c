@@ -164,6 +164,7 @@ static void update_ride(uint32_t dt_ms) {
         if (ok && t->volt_x100) d.vbat_mv = (uint32_t)t->volt_x100 * 10u;
         if (ok) comm_was_ok = 1;
         if (!ok && (ionlink_ever_linked() || now - boot_ms > AUTO_FALLBACK_MS)) set_error(0x30, "NO COMMS");
+        else if (ionlink_abs_range()) set_error(0x34, "TRIP RANGE");
         else if (ionlink_settings_rejected()) set_error(0x34, "SETTINGS REJ");
         else if (ok && t->errors) {
             for (unsigned i = 0; i < sizeof err_map / sizeof err_map[0]; i++)
