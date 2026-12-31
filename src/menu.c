@@ -324,6 +324,7 @@ static void change(int dir, uint8_t big) {
             int32_t v = ion_desc_get(d, g_profile.data);
             int32_t mx = d->max, mn = d->min, own = ionlink_abs_owner_ma();
             const ion_desc_t *ph = role_desc(ROLE_PHASE_CURRENT);
+            if (mn < 50) mn = 50;                                /* owner range starts at 5.0 A */
             if (ph) {
                 int32_t p = ion_desc_get(ph, g_profile.data);    /* trip must stay at or above phase current */
                 if (p > mn) mn = p;

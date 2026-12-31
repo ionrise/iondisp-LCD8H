@@ -153,7 +153,8 @@ uint8_t ionc_port_apply(uint8_t mode) {
     {   /* display may leave 0 or lower the trip; RANGE is the controller's validity check */
         int32_t stored = (int32_t)ion_get32(c_staging + 200);
         int32_t phase_ma = (int32_t)ion_get32(c_staging + 12) * 38;
-        if (stored != 0 && (stored > c_owner_abs_ma || stored < phase_ma)) return ION_E_RANGE;
+        if (stored != 0 && (stored < 5000 || stored > 110000 || stored > c_owner_abs_ma || stored < phase_ma))
+            return ION_E_RANGE;
     }
 #endif
     if ((mode & ION_APPLY_LIVE) && !(CAPS & ION_CAP_LIVE_APPLY)) return ION_E_UNSUPPORTED;
@@ -335,11 +336,11 @@ int main(void) {
     run(3000);
     CHECK(ion_abs_get_ma(c_active) == 40000 && blk_valid(c_active), "lowered trip applied live (40000 mA)");
     CHECK(ion_abs_get_ma(g_profile.data) == 40000, "profile keeps 40000 mA");
-    c_owner_abs_ma = 74100;                          /* other Lishui boards: 1950 counts = 74.1 A */
-    set_field("PHASE TRIP", 600);                    /* 60.0 A: inside the 74.1 A board cap */
+    c_owner_abs_ma = 110000;                         /* owner range on all variants: 5 .. 110 A */
+    set_field("PHASE TRIP", 1100);                   /* 110.0 A */
     ionlink_profile_changed();
     run(3000);
-    CHECK(ion_abs_get_ma(c_active) == 60000 && blk_valid(c_active), "60 A trip applied within the 74.1 A board cap");
+    CHECK(ion_abs_get_ma(c_active) == 110000 && blk_valid(c_active), "110 A trip applied");
     {   int32_t before = ion_abs_get_ma(c_active);
         c_owner_abs_ma = 48000;                      /* owner trip 48 A */
         set_field("PHASE TRIP", 700);                /* 70.0 A: above the owner trip */
@@ -357,6 +358,10 @@ int main(void) {
         CHECK(ionlink_abs_range(), "RANGE when the trip is below the phase current limit");
         CHECK(ion_abs_get_ma(g_profile.data) == before, "display reverted after the low-trip RANGE");
         ionlink_abs_range_clear();
+        c_owner_abs_ma = 110000;
+        set_field("PHASE TRIP", 400);                /* leave a trip the later 48 A owner default will accept */
+        ionlink_profile_changed();
+        run(3000);
         c_owner_abs_ma = 48000;
     }
 #endif

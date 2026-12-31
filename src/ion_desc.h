@@ -17,11 +17,12 @@ enum { ROLE_NONE, ROLE_SPEED_LIMIT, ROLE_WHEEL_MM, ROLE_BATT_CURRENT, ROLE_PHASE
        ROLE_REGEN_CURRENT, ROLE_THROTTLE, ROLE_LEGAL, ROLE_WALK_CURRENT, ROLE_ABS_CURRENT };
 
 /* EBiCS layout 0x01: max phase current trip at offset 200, CRC-32 at 252.
- * Highest measurable trip on current Lishui builds: 1950 counts * 38 mA = 74.1 A.
- * The IONRISE Hall board caps lower (37.582 A). The editor also stays at or below the owner trip. */
+ * Owner range on all controller variants: 5.0 .. 110.0 A (5000 .. 110000 mA).
+ * The editor also stays at or above the configured phase current, and at or below the owner trip. */
 #define ION_ABS_OFF          200
 #define ION_ABS_CRC_OFF      252
-#define ION_ABS_BOARD_MAX_MA 74100
+#define ION_ABS_MIN_MA       5000
+#define ION_ABS_MAX_MA       110000
 #define ION_SETTINGS_SIZE    256
 
 typedef struct {
