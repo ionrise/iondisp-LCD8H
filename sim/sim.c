@@ -152,7 +152,8 @@ uint8_t ionc_port_apply(uint8_t mode) {
 #ifndef SIM_KT
     {   /* display may leave 0 or lower the trip; RANGE is the controller's validity check */
         int32_t stored = (int32_t)ion_get32(c_staging + 200);
-        if (stored != 0 && (stored < 0 || stored > c_owner_abs_ma)) return ION_E_RANGE;
+        int32_t phase_ma = (int32_t)ion_get32(c_staging + 12) * 38;
+        if (stored != 0 && (stored > c_owner_abs_ma || stored < phase_ma)) return ION_E_RANGE;
     }
 #endif
     if ((mode & ION_APPLY_LIVE) && !(CAPS & ION_CAP_LIVE_APPLY)) return ION_E_UNSUPPORTED;
@@ -306,8 +307,8 @@ int main(void) {
     CHECK(!memcmp(c_active, g_profile.data, BLK) && c_source == ION_SRC_DISPLAY, "booted with the display's block");
     CHECK(ionlink_state() == IL_RUN && ionlink_comm_ok(), "display re-linked after the reboot");
 
-    /* 3b. absolute max current: encode, CRC, preserve, lower, RANGE revert */
-    printf("\n[3b] absolute max current (offset 200, CRC-32, RANGE)\n");
+    /* 3b. max phase current trip: encode, CRC, preserve, lower, RANGE revert */
+    printf("\n[3b] max phase current trip (offset 200, CRC-32, RANGE)\n");
     {   const ion_layout_t *L = ion_layout_find(1, 1);
         uint8_t blk[256], saved[4];
         uint32_t crc0, crc1;
@@ -329,19 +330,19 @@ int main(void) {
         run(3000);
         CHECK(!memcmp(c_active, g_profile.data, BLK) && blk_valid(c_active), "speed change pushed, abs field still preserved");
     }
-    set_field("PHASE TRIP", 200);                    /* 20.0 A */
+    set_field("PHASE TRIP", 400);                    /* 40.0 A: above the phase limit after earlier edits */
     ionlink_profile_changed();
     run(3000);
-    CHECK(ion_abs_get_ma(c_active) == 20000 && blk_valid(c_active), "lowered trip applied live (20000 mA)");
-    CHECK(ion_abs_get_ma(g_profile.data) == 20000, "profile keeps 20000 mA");
-    c_owner_abs_ma = 110000;                         /* board can measure up to ~110 A */
-    set_field("PHASE TRIP", 800);                    /* 80.0 A: above the old 60 A clamp */
+    CHECK(ion_abs_get_ma(c_active) == 40000 && blk_valid(c_active), "lowered trip applied live (40000 mA)");
+    CHECK(ion_abs_get_ma(g_profile.data) == 40000, "profile keeps 40000 mA");
+    c_owner_abs_ma = 74100;                          /* other Lishui boards: 1950 counts = 74.1 A */
+    set_field("PHASE TRIP", 600);                    /* 60.0 A: inside the 74.1 A board cap */
     ionlink_profile_changed();
     run(3000);
-    CHECK(ion_abs_get_ma(c_active) == 80000 && blk_valid(c_active), "80 A trip is not clamped to 60 A");
+    CHECK(ion_abs_get_ma(c_active) == 60000 && blk_valid(c_active), "60 A trip applied within the 74.1 A board cap");
     {   int32_t before = ion_abs_get_ma(c_active);
-        c_owner_abs_ma = 80000;                      /* owner trip now 80 A */
-        set_field("PHASE TRIP", 1000);               /* 100.0 A: above the owner trip */
+        c_owner_abs_ma = 48000;                      /* owner trip 48 A */
+        set_field("PHASE TRIP", 700);                /* 70.0 A: above the owner trip */
         ionlink_profile_changed();
         run(4000);
         CHECK(ionlink_abs_range(), "RANGE reply is reported");
@@ -349,6 +350,12 @@ int main(void) {
         CHECK(ion_abs_get_ma(g_profile.data) == before, "display reverted to the controller value");
         CHECK(blk_valid(g_profile.data), "profile CRC resealed after the revert");
         CHECK(ionlink_comm_ok(), "link stays up after RANGE");
+        ionlink_abs_range_clear();
+        set_field("PHASE TRIP", 100);                /* 10.0 A: below the 15 A phase current limit */
+        ionlink_profile_changed();
+        run(4000);
+        CHECK(ionlink_abs_range(), "RANGE when the trip is below the phase current limit");
+        CHECK(ion_abs_get_ma(g_profile.data) == before, "display reverted after the low-trip RANGE");
         ionlink_abs_range_clear();
         c_owner_abs_ma = 48000;
     }

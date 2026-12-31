@@ -1,7 +1,7 @@
 /*
  * menu.c - settings menu: one long Basic list, and an Advanced list. Czech / English.
  *
- *   BASIC    : PAS levels, speed limit, wheel, battery / phase / regen current, phase trip, throttle, legal mode,
+ *   BASIC    : PAS levels, speed limit, wheel, battery / phase / regen current, max phase current, throttle, legal mode,
  *              brightness, night brightness, units, language, auto off, battery cells, battery Ah,
  *              trip reset
  *   ADVANCED : controller info, protocol, level 1..n %, display battery calibration, every controller
@@ -322,16 +322,22 @@ static void change(int dir, uint8_t big) {
         if (!d) break;
         if (d->flags & DF_UNSET0) {
             int32_t v = ion_desc_get(d, g_profile.data);
-            int32_t mx = d->max, own = ionlink_abs_owner_ma();
-            if (own > 0 && own / 100 < mx) mx = own / 100;   /* display may only lower; RANGE is the hard check */
+            int32_t mx = d->max, mn = d->min, own = ionlink_abs_owner_ma();
+            const ion_desc_t *ph = role_desc(ROLE_PHASE_CURRENT);
+            if (ph) {
+                int32_t p = ion_desc_get(ph, g_profile.data);    /* trip must stay at or above phase current */
+                if (p > mn) mn = p;
+            }
+            if (own > 0 && own / 100 < mx) mx = own / 100;       /* display may only lower the owner trip */
+            if (mx < mn) mx = mn;
             if (dir > 0) {
-                v = (v <= 0) ? 10 : v + d->step * mult;          /* first step from unset: 1.0 A */
+                v = (v <= 0) ? mn : v + d->step * mult;
                 if (v > mx) v = mx;
             } else {
-                if (v <= 10) v = 0;                              /* back to unset / owner default */
+                if (v <= mn) v = 0;                              /* back to unset / owner default */
                 else {
                     v -= d->step * mult;
-                    if (v < 10) v = 10;
+                    if (v < mn) v = mn;
                 }
             }
             ion_desc_set(d, g_profile.data, v);

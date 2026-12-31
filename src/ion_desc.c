@@ -62,8 +62,8 @@ static const ion_desc_t ebics_v1[] = {
     {"ASSIST 3",    182, DT_U8, 0, 1, 1, 0, "%", 0, 100, 1, 0, 0},
     {"ASSIST 4",    183, DT_U8, 0, 1, 1, 0, "%", 0, 100, 1, 0, 0},
     {"ASSIST 5",    184, DT_U8, 0, 1, 1, 0, "%", 0, 100, 1, 0, 0},
-    /* offset 200, mA. 0 = unset (owner / board default). Editor max is generous; RANGE is the real check. */
-    {"PHASE TRIP",  200, DT_I32, 0, 1, 100, 1, "A", 1, 2000, 5, B | DF_UNSET0, ROLE_ABS_CURRENT},
+    /* offset 200, mA. Max phase current (trip). 0 = unset. Editor max = 74.1 A board cap. */
+    {"PHASE TRIP",  200, DT_I32, 0, 1, 100, 1, "A", 1, 741, 5, B | DF_UNSET0, ROLE_ABS_CURRENT},
     FLAGR("THROTTLE",   0, B, ROLE_THROTTLE),
     FLAGR("LEGAL MODE", 1, B, ROLE_LEGAL),
     FLAG("TORQUE SENS", 2, R),

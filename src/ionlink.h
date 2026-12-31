@@ -25,7 +25,7 @@ enum { IL_OFF, IL_HELLO, IL_AUTH, IL_READ, IL_PUSH, IL_APPLY, IL_RUN };
 typedef struct {               /* controller profile, stored in display flash */
     uint32_t magic;
     uint8_t  family, layout_id, layout_ver, reserved;
-    uint16_t size, reserved2;
+    uint16_t size, reserved2; /* reserved2: owner max-phase-current trip, mA, 0 unknown */
     uint32_t synced;          /* block id (CRC) both sides agreed on last time */
     uint32_t base;            /* id of the controller's OWN stored block, last seen (source flash/compiled) */
     uint8_t  data[256];

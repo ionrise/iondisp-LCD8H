@@ -444,11 +444,11 @@ when magic, version and size match and the CRC-32 (IEEE, as zlib) of bytes 0–2
 | 188 | i32 | cur_gain_p | gain | hidden | 0–32767 | L |
 | 192 | i32 | cur_gain_i | gain | hidden | 0–32767 | L |
 | 196 | u32 | fw_erpm | electrical rpm | eRPM | 0–60000 | L |
-| 200 | i32 | abs_current_max_ma | mA | A, 0.1 (phase trip) | controller RANGE, or 0 = unset | L |
+| 200 | i32 | abs_current_max_ma | mA | A, 0.1 (max phase current trip) | phase limit … owner/board max, or 0 = unset | L |
 | 204 | u32 ×12 | reserved | 0 | hidden | 0 | – |
 | 252 | u32 | crc | CRC-32 of 0–251 | hidden, recomputed by the display | | – |
 
-The field at offset 200 is an int32 little-endian phase overcurrent trip in mA. `0` means unset: the controller keeps the owner / board default. The display does not hard-code an ampere window; it shows the stored value in 0.1 A steps and lets the rider change it. The display reads the field with the rest of the 256-byte block (`SET_READ` of offset 200, count 4, is enough for this field alone), writes staging with `SET_WRITE`, recomputes the CRC-32 at offset 252, then `SET_APPLY`. The display may leave the field at 0 or lower it; it must not raise it above the owner value. `SET_APPLY` answers `RANGE` (`0x02`) and changes nothing if the controller rejects the value. The display then re-reads offset 200 and shows that controller value. A display that edits other fields must preserve bytes 200..203. Frame CRC-16 is unchanged. TELEMETRY is unchanged.
+Max phase current (trip) at offset 200 is an int32 little-endian fault threshold in mA. It does not clamp the current request. `0` means unset: the controller keeps the owner trip (48 A default, capped to the board maximum: 37.582 A on the IONRISE Hall board, 74.100 A on other Lishui builds). The display shows the stored value in 0.1 A steps. The editor will not offer a trip below the configured phase current or above the owner trip / 74.1 A board cap. The display reads the field with the rest of the 256-byte block (`SET_READ` of offset 200, count 4, is enough for this field alone), writes staging with `SET_WRITE`, recomputes the CRC-32 at offset 252, then `SET_APPLY`. The display may leave the field at 0 or lower it. `SET_APPLY` answers `RANGE` (`0x02`) and changes nothing if the trip is above the owner value or below the phase current limit. The display then re-reads offset 200 and shows that controller value. A display that edits other fields must preserve bytes 200..203. Frame CRC-16 is unchanged. TELEMETRY is unchanged.
 
 Flags (offset 8):
 

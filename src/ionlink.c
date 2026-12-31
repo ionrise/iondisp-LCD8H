@@ -52,6 +52,7 @@ static void profile_load(void) {
     il_profile_read(&g_profile, sizeof g_profile);
     if (g_profile.magic != PROFILE_MAGIC || g_profile.crc != prof_crc() || g_profile.size > 256)
         memset(&g_profile, 0, sizeof g_profile);
+    if (g_profile.reserved2) owner_abs_ma = g_profile.reserved2;
 }
 
 static void profile_save(void) {
@@ -156,7 +157,14 @@ static void note_owner_ceiling(void) {
     if (c_layout != ION_LAYOUT_EBICS_V1 || c_size != 256) return;
     if (c_source != ION_SRC_FLASH && c_source != ION_SRC_COMPILED) return;
     v = ion_abs_get_ma(ctrl_blk);
-    if (v > 0) owner_abs_ma = v;                 /* any positive stored value is the owner trip */
+    if (v > 0) {
+        owner_abs_ma = v;                        /* flashed / compiled trip is the owner value */
+        if (owner_abs_ma > 65535) owner_abs_ma = 65535;
+        if (g_profile.reserved2 != (uint16_t)owner_abs_ma) {
+            g_profile.reserved2 = (uint16_t)owner_abs_ma;
+            if (ionlink_profile_valid()) profile_save();
+        }
+    }
 }
 
 static void req_abs_reread(void) {
@@ -235,6 +243,7 @@ static void start_push_or_run(uint32_t now) {
          * CRC: sealed here, the push below corrects the controller too (it refused the stale block: E_INVALID) */
         if (c_L) ion_layout_seal(c_L, g_profile.data);
         g_profile.synced = blk_id(g_profile.data);
+        if (owner_abs_ma > 0) g_profile.reserved2 = (uint16_t)owner_abs_ma;
         profile_save();
         import_req = 0;
     }
@@ -392,6 +401,7 @@ static void handle_resp(uint32_t now) {
 
 /* ---------------- public ---------------- */
 void ionlink_init(void) {
+    owner_abs_ma = 0;
     profile_load();
     memset(&tel, 0, sizeof tel);  /* no stale speed after a protocol restart */
     memset(&rx, 0, sizeof rx);

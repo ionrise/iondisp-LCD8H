@@ -16,10 +16,12 @@ enum { DT_I32, DT_U32, DT_U16, DT_U8, DT_I8, DT_FLAG32, DT_FLAG8 };
 enum { ROLE_NONE, ROLE_SPEED_LIMIT, ROLE_WHEEL_MM, ROLE_BATT_CURRENT, ROLE_PHASE_CURRENT,
        ROLE_REGEN_CURRENT, ROLE_THROTTLE, ROLE_LEGAL, ROLE_WALK_CURRENT, ROLE_ABS_CURRENT };
 
-/* EBiCS layout 0x01: phase overcurrent trip at offset 200, CRC-32 at 252.
- * The controller validates the value and answers RANGE; the display does not hard-code amp bounds. */
+/* EBiCS layout 0x01: max phase current trip at offset 200, CRC-32 at 252.
+ * Highest measurable trip on current Lishui builds: 1950 counts * 38 mA = 74.1 A.
+ * The IONRISE Hall board caps lower (37.582 A). The editor also stays at or below the owner trip. */
 #define ION_ABS_OFF          200
 #define ION_ABS_CRC_OFF      252
+#define ION_ABS_BOARD_MAX_MA 74100
 #define ION_SETTINGS_SIZE    256
 
 typedef struct {
