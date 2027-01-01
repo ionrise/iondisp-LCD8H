@@ -29,8 +29,21 @@ static uint8_t frame[ION_MAX_FRAME];
 
 static uint8_t state, seq, waiting, misses, comm_ok, ever_linked, rejected, pushes, import_req;
 static uint32_t t_sent, t_next, t_timeout, t_last_tel;
-static uint32_t nonce_d;
 static ion_telem_t tel;
+static uint32_t wait_start, wait_ms;
+static int32_t owner_ma;
+int32_t ionlink_abs_owner_ma(void) { return owner_ma; }
+uint8_t ionlink_sync_wait(void) {
+    return wait_ms && (uint32_t)(il_millis()-wait_start) < wait_ms;
+}
+static void wait_idle_sync(uint32_t now) {
+    if (!wait_ms && comm_ok && !tel.speed_x100 &&
+        !(tel.status & (ION_ST_MOTOR_ON | ION_ST_THROTTLE | ION_ST_WALK | ION_ST_BUSY))) {
+        wait_start=now;
+        wait_ms=4000;
+    }
+}
+static uint32_t nonce_d;
 static uint32_t n_ok, n_miss;          /* answers received / missed (INFO page) */
 static uint8_t ctrl_req[ION_TQ_LEN];
 
@@ -41,7 +54,15 @@ static const ion_layout_t *c_L;
 
 static uint8_t ctrl_blk[256];          /* controller's active block, as read */
 static uint16_t rw_off;                /* progress of READ / PUSH */
-static uint8_t apply_mode;
+static uint8_t apply_mode, pending_action, staging_dirty;
+static uint8_t user_edit, verify_apply;
+
+static void clear_telemetry(void) {
+    memset(&tel, 0, sizeof tel);
+    tel.motor_temp = tel.ctrl_temp = -128;
+    tel.batt_dA = tel.phase_dA = INT16_MIN;
+    tel.throttle = tel.duty = tel.cadence = 255;
+}
 
 /* ---------------- profile in flash ---------------- */
 static uint32_t prof_crc(void) { return ion_crc32((const uint8_t *)&g_profile, offsetof(ion_profile_t, crc)); }
@@ -55,7 +76,9 @@ static void profile_load(void) {
 static void profile_save(void) {
     g_profile.magic = PROFILE_MAGIC;
     g_profile.crc = prof_crc();
-    il_profile_write(&g_profile, sizeof g_profile);
+    ion_profile_t old;
+    il_profile_read(&old, sizeof old);
+    if (memcmp(&old, &g_profile, sizeof old)) il_profile_write(&g_profile, sizeof g_profile);
 }
 
 uint8_t ionlink_profile_valid(void) { return g_profile.magic == PROFILE_MAGIC && g_profile.size; }
@@ -103,6 +126,9 @@ static void send(uint8_t cmd, const uint8_t *p, uint8_t n) {
 }
 
 static void link_restart(uint32_t now) {
+    user_edit = 0;
+    pending_action = 0;
+    clear_telemetry();
     state = IL_HELLO;
     waiting = 0;
     comm_ok = 0;
@@ -114,7 +140,7 @@ static void req_hello(void) {
     uint8_t p[10] = {ION_PROTO_MAJOR, ION_PROTO_MINOR, ION_DISPLAY_IONDISP_LCD8H, 0};
     nonce_d = il_random();
     ion_put32(p + 4, nonce_d);
-    ion_put16(p + 8, 0x0100);   /* iondisp firmware 1.0 */
+    ion_put16(p + 8, 0x0106);   /* iondisp firmware 1.6 */
     send(ION_CMD_HELLO, p, 10);
 }
 
@@ -154,7 +180,7 @@ static uint8_t next_diff(void) {
     while (rw_off < c_size) {
         uint16_t n = c_size - rw_off;
         if (n > chunk_w) n = chunk_w;
-        if (memcmp(g_profile.data + rw_off, ctrl_blk + rw_off, n)) return 1;
+        if (staging_dirty || memcmp(g_profile.data + rw_off, ctrl_blk + rw_off, n)) return 1;
         rw_off += n;
     }
     return 0;
@@ -193,19 +219,40 @@ static void start_push_or_run(uint32_t now) {
      * the display's settings only in RAM) or a profile changed in the menu: push the profile. */
     uint8_t own = (c_source == ION_SRC_FLASH || c_source == ION_SRC_COMPILED);
     uint32_t cid = blk_id(ctrl_blk);
+    if (own && c_layout==ION_LAYOUT_EBICS_V1 && c_size==256)
+        owner_ma=ion_abs_get_ma(ctrl_blk);
+    /* Only a local save in this session may enable weakening on an idle
+     * board whose stored profile has it off. Never replay that permission. */
+    uint8_t mismatch = same_layout() && memcmp(ctrl_blk,g_profile.data,c_size);
+    uint8_t refused = verify_apply && mismatch;
+    verify_apply = 0;
+    if (mismatch && c_family==ION_FW_EBICS_LISHUI && c_layout==ION_LAYOUT_EBICS_V1 &&
+        c_size==256 && c_fwver>=0x0102 && !import_req) {
+        const uint8_t *p=g_profile.data;
+        uint32_t fw=ion_get32(p+160), rpm=ion_get32(p+196);
+        uint8_t incompatible=ion_get32(p+12)>973 || fw>315 ||
+            (c_fwver<0x0105 && fw) || rpm>(c_fwver>=0x0105 ? 30000u : 10800u) ||
+            (c_fwver>=0x0105 && ion_get32(p+164)>10000);
+        if (incompatible) refused=1;
+        if (fw && !ion_get32(ctrl_blk+160) && !user_edit) import_req=1;
+    }
+    user_edit=0;
+    if (refused) { import_req=1; staging_dirty=1; pushes=MAX_PUSHES; }
     if (same_layout() && memcmp(g_profile.data, ctrl_blk, c_size) && own && cid != g_profile.base &&
         blk_id(g_profile.data) == g_profile.synced)
         import_req = 1;
     if (own && same_layout() && g_profile.base != cid) { g_profile.base = cid; if (!import_req) profile_save(); }
     if (import_req || !same_layout()) {
         /* first contact (or explicit import): take the controller's block as the profile */
+        uint32_t base = same_layout() ? g_profile.base : 0;
         memset(&g_profile, 0, sizeof g_profile);
+        g_profile.base = base;
+        rejected = refused;
         g_profile.family = c_family; g_profile.layout_id = c_layout; g_profile.layout_ver = c_layout_ver;
         g_profile.size = c_size;
         memcpy(g_profile.data, ctrl_blk, c_size);
         if (c_source == ION_SRC_FLASH || c_source == ION_SRC_COMPILED) g_profile.base = cid;
-        /* an older controller firmware reports its measured observer values (motor detect) with the block's old
-         * CRC: sealed here, the push below corrects the controller too (it refused the stale block: E_INVALID) */
+        /* Keep the local profile sealed after normalization. */
         if (c_L) ion_layout_seal(c_L, g_profile.data);
         g_profile.synced = blk_id(g_profile.data);
         profile_save();
@@ -213,7 +260,7 @@ static void start_push_or_run(uint32_t now) {
     }
     if (c_L && same_layout()) ion_layout_seal(c_L, g_profile.data);   /* never push a block with a stale CRC */
     rw_off = 0;
-    if (pushes < MAX_PUSHES && next_diff()) {
+    if (pushes < MAX_PUSHES && memcmp(ctrl_blk, g_profile.data, c_size) && next_diff()) {
         pushes++;
         apply_mode = choose_apply_mode();
         state = IL_PUSH;
@@ -253,8 +300,7 @@ static void handle_resp(uint32_t now) {
     case ION_CMD_AUTH:
         if (len < 1 || p[0] != ION_OK) { link_restart(now); return; }
         ever_linked = 1;
-        comm_ok = 1;
-        t_last_tel = now;
+        staging_dirty = 0; /* AUTH copies active into staging */
         state = IL_READ;
         {   /* known profile: read only the block's integrity value first */
             uint16_t ioff; uint8_t ilen;
@@ -273,9 +319,12 @@ static void handle_resp(uint32_t now) {
         if (check_only) {
             check_only = 0;
             if (!memcmp(p + 3, g_profile.data + rw_off, n)) {   /* same block as our profile */
+                verify_apply=0;
                 memcpy(ctrl_blk, g_profile.data, c_size);
                 uint32_t id = blk_id(g_profile.data);
                 uint8_t own = (c_source == ION_SRC_FLASH || c_source == ION_SRC_COMPILED);
+                if (own && c_layout==ION_LAYOUT_EBICS_V1 && c_size==256)
+                    owner_ma=ion_abs_get_ma(ctrl_blk);
                 if (g_profile.synced != id || (own && g_profile.base != id)) {
                     g_profile.synced = id;
                     if (own) g_profile.base = id;
@@ -292,11 +341,24 @@ static void handle_resp(uint32_t now) {
         memcpy(ctrl_blk + rw_off, p + 3, n);
         rw_off += n;
         if (rw_off < c_size) { req_read(); return; }
+        /* A full read spans several frames. Never seal and send a torn snapshot. */
+        if (c_layout == ION_LAYOUT_EBICS_V1 && c_size == 256 &&
+            (ion_get32(ctrl_blk) != 0xEB1C5E77u || ion_get16(ctrl_blk + 4) != 1 ||
+             ion_get16(ctrl_blk + 6) != 256 || ion_crc32(ctrl_blk, 252) != ion_get32(ctrl_blk + 252))) {
+            rejected = 1;
+            pushes = MAX_PUSHES;
+            import_req = 0;
+            state = IL_RUN;
+            t_next = now;
+            return;
+        }
+        if (import_req && same_layout() && memcmp(ctrl_blk, g_profile.data, c_size))
+            staging_dirty = 1;
         start_push_or_run(now);
         return;
     }
     case ION_CMD_SET_WRITE:
-        if (len < 1 || p[0] != ION_OK) { rejected = 1; state = IL_RUN; return; }
+        if (len < 1 || p[0] != ION_OK) { staging_dirty = 1; pushes = MAX_PUSHES; rejected = 1; state = IL_RUN; return; }
         rw_off = (uint16_t)(rw_off + last_n);
         if (chunk_w < CHUNK_WRITE) chunk_w = (uint8_t)(chunk_w + 8u > CHUNK_WRITE ? CHUNK_WRITE : chunk_w + 8u);
         if (next_diff()) { req_write(); return; }
@@ -305,18 +367,32 @@ static void handle_resp(uint32_t now) {
         return;
 
     case ION_CMD_SET_APPLY:
-        if (len < 1 || p[0] != ION_OK) { rejected = 1; state = IL_RUN; t_next = now; return; }
+        if (len && p[0]==ION_E_RANGE && c_layout==ION_LAYOUT_EBICS_V1) {
+            /* Restore the whole active block, including any other rejected edits. */
+            staging_dirty=1; pushes=MAX_PUSHES; verify_apply=1; import_req=1;
+            state=IL_READ; check_only=0; rw_off=0; req_read(); return;
+        }
+        if (len < 1 || p[0] != ION_OK) { staging_dirty = 1; pushes = MAX_PUSHES; rejected = 1; state = IL_RUN; t_next = now; return; }
         rejected = 0;
-        g_profile.synced = blk_id(g_profile.data);           /* both sides agree on this block now */
-        profile_save();
-        if (apply_mode & ION_APPLY_REBOOT) { link_restart(now + 700); return; }   /* controller restarts */
-        memcpy(ctrl_blk, g_profile.data, c_size);
-        state = IL_RUN;
-        t_next = now;
+        staging_dirty = 0;
+        verify_apply = c_family==ION_FW_EBICS_LISHUI && c_fwver>=0x0102;
+        if (apply_mode & ION_APPLY_REBOOT) {
+            /* HELLO and the next CRC read confirm the hand-off after reboot. */
+            link_restart(now + 700);
+            return;
+        }   /* controller restarts */
+        /* The controller may clamp values. Read the actual settings back. */
+        c_source = ION_SRC_DISPLAY;
+        import_req = 1;
+        state = IL_READ;
+        check_only = 0;
+        rw_off = 0;
+        req_read();
         return;
 
     case ION_CMD_TELEMETRY:
         if (len < ION_TR_LEN) return;
+        if (p[ION_TR_STATUS + 1] & (ION_ST_DISPLAY_SET >> 8)) c_source = ION_SRC_DISPLAY;
         tel.speed_x100 = ion_get16(p + ION_TR_SPEED);
         tel.volt_x100 = ion_get16(p + ION_TR_VOLTAGE);
         tel.batt_dA = (int16_t)ion_get16(p + ION_TR_BATT_CURRENT);
@@ -332,6 +408,7 @@ static void handle_resp(uint32_t now) {
         tel.errors = ion_get16(p + ION_TR_ERRORS);
         tel.error_code = p[ION_TR_ERROR_CODE];
         tel.progress = p[ION_TR_PROGRESS];
+        if (!import_req && !user_edit && state==IL_RUN) wait_ms=0;
         comm_ok = 1;
         t_last_tel = now;
         return;
@@ -343,7 +420,13 @@ static void handle_resp(uint32_t now) {
 
 /* ---------------- public ---------------- */
 void ionlink_init(void) {
+    owner_ma=0; wait_start=il_millis(); wait_ms=6500;
     profile_load();
+    verify_apply = pending_action = import_req = rejected = ever_linked = 0;
+    c_caps = c_size = 0;
+    c_L = 0;
+    chunk_r = CHUNK_READ;
+    chunk_w = CHUNK_WRITE;
     memset(&tel, 0, sizeof tel);  /* no stale speed after a protocol restart */
     memset(&rx, 0, sizeof rx);
     frame_ready = 0;
@@ -368,12 +451,11 @@ void ionlink_control(uint8_t assist, uint8_t level, uint8_t levels, uint8_t flag
     ctrl_req[ION_TQ_WALK_SPEED] = walk_x10;
 }
 
-static uint8_t pending_action;
-
 void ionlink_poll(uint32_t now) {
     if (state == IL_OFF) return;
+    if (wait_ms && now-wait_start>=wait_ms) wait_ms=0;
     if (frame_ready) { handle_resp(now); frame_ready = 0; }
-    if (comm_ok && state == IL_RUN && now - t_last_tel > COMM_LOST_MS) comm_ok = 0;   /* E30 */
+    if (comm_ok && now - t_last_tel > COMM_LOST_MS) { comm_ok = 0; user_edit = 0; pending_action = 0; clear_telemetry(); }   /* E30 */
 
     if (waiting) {
         if (now - t_sent < t_timeout) return;
@@ -406,14 +488,24 @@ void ionlink_poll(uint32_t now) {
         t_next = now + HELLO_PERIOD;
         break;
     case IL_RUN:
+        if (pending_action && pending_action != ION_ACT_MOTOR_STOP &&
+            (tel.speed_x100 || tel.errors || (tel.status & (ION_ST_MOTOR_ON | ION_ST_THROTTLE | ION_ST_WALK | ION_ST_BUSY))))
+            pending_action = 0;
         if (pending_action) {
             uint8_t a[4] = {pending_action, 0, 0, 0};
             pending_action = 0;
             send(ION_CMD_ACTION, a, 4);
             break;
         }
-        if (import_req || (ionlink_profile_valid() && pushes < MAX_PUSHES && c_size &&
-                           memcmp(g_profile.data, ctrl_blk, c_size))) {
+        if (import_req) {
+            /* Explicit read must fetch the active block, not reuse our cache. */
+            state = IL_READ;
+            rw_off = 0;
+            check_only = 0;
+            req_read();
+            break;
+        }
+        if (same_layout() && pushes < MAX_PUSHES && memcmp(g_profile.data, ctrl_blk, c_size)) {
             start_push_or_run(now);                 /* import or push after a menu change */
             if (state == IL_RUN) send(ION_CMD_TELEMETRY, ctrl_req, ION_TQ_LEN);
             break;
@@ -443,11 +535,26 @@ uint32_t ionlink_batt_full_mv(void) {
 }
 
 void ionlink_profile_changed(void) {
+    user_edit = state==IL_RUN && comm_ok && !import_req && !verify_apply;
     const ion_layout_t *L = ionlink_layout();
     if (L) ion_layout_seal(L, g_profile.data);
+    if (same_layout() && !memcmp(ctrl_blk,g_profile.data,c_size)) user_edit=0;
+    if (user_edit) wait_idle_sync(il_millis());
     profile_save();
     pushes = 0;                                    /* allow a new push for this change */
 }
 
-void ionlink_import(void) { import_req = 1; pushes = 0; }
-void ionlink_action(uint8_t a) { pending_action = a; }
+void ionlink_import(void) {
+    if (state == IL_RUN && comm_ok) { wait_idle_sync(il_millis()); user_edit=0; import_req = 1; pushes = 0; }
+}
+void ionlink_action(uint8_t a) {
+    if (a == ION_ACT_MOTOR_STOP) {
+        if (state == IL_RUN && comm_ok) { pending_action = a; t_next = il_millis(); }
+        return;
+    }
+    if (state != IL_RUN || !comm_ok || pending_action || import_req) return;
+    if (c_family == ION_FW_EBICS_LISHUI && a == ION_ACT_CLEAR_ERRORS) return;
+    if (a != ION_ACT_MOTOR_STOP && (tel.speed_x100 || tel.errors ||
+        (tel.status & (ION_ST_MOTOR_ON | ION_ST_THROTTLE | ION_ST_WALK | ION_ST_BUSY)))) return;
+    pending_action = a;
+}

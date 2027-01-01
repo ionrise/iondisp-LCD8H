@@ -1,5 +1,15 @@
 # iondisp: open firmware for the Kunteng KT-LCD8H
 
+## 1.6-trip for Lishui Hall 1.8
+
+[Application update](firmware/1.6-trip/lcd8h.bin) · [Full SWD image including loader](firmware/1.6-trip/lcd8h_full.bin) · [Matching Lishui branch](https://github.com/ionrise/EBiCS-ClaudesFork/tree/bench/dpwmmin-95)
+
+Build with **make -B all FW_VER=1.6-trip**. Run **make sim sim-kt uisim** offline.
+Use the application for an existing compatible loader. The full image also replaces the loader. On the M4 board remove all power including ST-Link after programming and check the version after restarting.
+
+The Basic and Advanced groups have English and Czech labels. The drive page separates the profile request, drive cap and phase trip. The trip editor uses the owner ceiling and the tested Hall limit. A rejected range reloads the entire active block. Motor actions require fresh telemetry. The UI waits up to 6.5 seconds on startup and 4 seconds for a stationary settings transfer. A telemetry timeout still invalidates the link after 700 ms.
+
+
 Custom firmware for the Kunteng **KT-LCD8H** colour display (ST7796 TFT, landscape 480×320). Two board revisions are
 supported: `KT-LCD8H ... 2021-4-9` with a **MindMotion MM32F103RBT6**, and the newer one with an **Artery AT32F415**
 (144 MHz).
@@ -14,7 +24,7 @@ supported: `KT-LCD8H ... 2021-4-9` with a **MindMotion MM32F103RBT6**, and the n
 
 ## Controller protocols
 
-Set in the menu (Advanced: PROTOCOL). All run over the display's controller cable (UART).
+Set in the menu (Advanced > Controller > Protocol). All run over the display's controller cable (UART).
 
 | Setting | Protocol | Status |
 |---|---|---|
@@ -149,7 +159,7 @@ switches off: switch it on again to start the new firmware. That is also when th
 
 - **Five screens** (POWER click): riding, live power, trip statistics, battery, motor (the motor screen only when the
   controller reports motor data)
-- Anti-aliased Roboto text in 4 sizes, Czech and English (Basic menu: LANGUAGE)
+- Anti-aliased Roboto text in 4 sizes, Czech and English (Basic > Display and language)
 - Trip statistics: distance, ride time, average / maximum speed, energy (Wh), consumption (Wh/km); ride summary at switch-off
 - Battery state of charge: start value from the resting voltage (Li-ion curve), then coulomb counting with the
   controller's current; cell count taken from the controller's full-charge voltage; range = remaining energy /
@@ -160,8 +170,10 @@ switches off: switch it on again to start the new firmware. That is also when th
 - Buttons: UP / DOWN = assist 0..PAS LEVELS (3..9), UP hold = light, DOWN hold = walk assist, POWER click = next screen,
   POWER hold = off on release. UP + DOWN held in the first 7 s = menu, later = INFO page (firmware, chip, controller,
   link, errors)
-- Menu: Basic list (brightness, units, wheel, max speed, levels, language, ...) and Advanced (protocol, level %,
-  voltage calibration, every controller setting the connected EBiCS layout offers, controller actions, error log)
+- Basic groups display, wheel, battery, drive, assistance and trip settings. Advanced groups controller
+  settings, identification, calibration, motor control and error history. Live data stays on ride screen 5.
+  Use UP or DOWN to select, POWER to open or confirm, and Back to return. Hold POWER to save and exit.
+  During identification, DOWN requests a stop on supported controllers. Wait for the result before exiting.
 - **Flash wear-levelling:** settings page rewritten only when a setting changes; odometer in a 128-entry
   append-only journal (one page erase per 128 saves)
 - **Independent watchdog** (~2 s; frozen while a debugger halts the core). A crash reboots the display,
@@ -230,3 +242,11 @@ bus isn't on PB0–PB7. No KT frames were received yet, so the pins are still to
 
 JTAG must be disabled (`AFIO_MAPR` SWJ_CFG = 0b010) to use PB3/PB4. SWD keeps working with that setting on this chip.
 The probing scripts are in `tools/` (`pinscan.tcl`, `rdscan.tcl`, `wrscan.tcl`, `idfull.tcl`, `rstscan.tcl`).
+
+## LCD8H 1.3 field weakening
+
+Advanced > Field weakening. Controller 1.6 supports 30,000 electrical RPM, 12 A weakening, 10 A battery, ramp and voltage threshold. 1.5 fixes the battery limit at 10 A. On 1.4 weakening remains unavailable. Starred changes require controller restart.
+
+## LCD8H 1.4-sync
+
+Explicit local save can re-enable field weakening on a supporting controller. A stale imported profile cannot turn it on from zero. The display checks the controller after reboot and reports rejected or adjusted settings. On Lishui 1.7, cancelling identification with DOWN requires a controller restart. Check for faults before restarting.

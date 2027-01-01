@@ -441,8 +441,14 @@ when magic, version and size match and the CRC-32 (IEEE, as zlib) of bytes 0–2
 | 172 | i32 | fw_voltage_pct | % | % (0 = 90 %) | 50–98 | L |
 | 176 | i32 | melody_pct | % | % of phase current (0 = off) | 0–100 | R |
 | 180 | u8 ×8 | assist_pct[0..7] | % | levels 1–5 (bytes 5–7 = 0) | 0–100 | L |
-| 188 | u32 ×16 | reserved | 0 | hidden | 0 | – |
+| 188 | i32 | cur_gain_p | gain | hidden | 0–32767 | L |
+| 192 | i32 | cur_gain_i | gain | hidden | 0–32767 | L |
+| 196 | u32 | fw_erpm | electrical rpm | eRPM | 0–60000 | L |
+| 200 | i32 | abs_current_max_ma | mA | A, 0.1 (max phase current trip) | 5–110 A, not below phase current, or 0 = unset | L |
+| 204 | u32 ×12 | reserved | 0 | hidden | 0 | – |
 | 252 | u32 | crc | CRC-32 of 0–251 | hidden, recomputed by the display | | – |
+
+Max phase current (trip) at offset 200 is an int32 little-endian fault threshold in mA. It does not clamp the current request. `0` means unset: the controller keeps the owner trip. The stored range is 5000..110000 mA (5.0..110.0 A) on all controller variants. The display shows the stored value in 0.1 A steps. The editor will not offer a trip below 5.0 A or the configured phase current, or above 110.0 A or the owner trip when that value is known. The display reads the field with the rest of the 256-byte block (`SET_READ` of offset 200, count 4, is enough for this field alone), writes staging with `SET_WRITE`, recomputes the CRC-32 at offset 252, then `SET_APPLY`. The display may leave the field at 0 or lower it. `SET_APPLY` answers `RANGE` (`0x02`) and changes nothing if the controller rejects the value. The display then re-reads offset 200 and shows that controller value. A display that edits other fields must preserve bytes 200..203. Frame CRC-16 is unchanged. TELEMETRY is unchanged.
 
 Flags (offset 8):
 

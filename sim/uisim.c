@@ -27,7 +27,8 @@ void lcd_fill_rect(int x, int y, int w, int h, uint16_t c) {
     for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++)
         if (i >= 0 && j >= 0 && i < LCD_WIDTH && j < LCD_HEIGHT) fb[j][i] = c;
 }
-void lcd_clear(uint16_t c) { lcd_fill_rect(0, 0, LCD_WIDTH, LCD_HEIGHT, c); }
+static unsigned clears;
+void lcd_clear(uint16_t c) { clears++; lcd_fill_rect(0, 0, LCD_WIDTH, LCD_HEIGHT, c); }
 void lcd_stream_begin(int x, int y, int w, int h) { wx0 = x; wy0 = y; wx1 = x + w - 1; wy1 = y + h - 1; cx = x; cy = y; }
 void lcd_stream_pixel(uint16_t c) {
     if (cx >= 0 && cy >= 0 && cx < LCD_WIDTH && cy < LCD_HEIGHT) fb[cy][cx] = c;
@@ -79,19 +80,30 @@ void errlog_get(uint8_t i, uint8_t *c, uint32_t *o) { static const uint8_t cs[] 
 void errlog_clear(void) {}
 
 ion_profile_t g_profile;
-const ion_layout_t *ionlink_layout(void) { return ion_layout_find(1, 1); }
+static uint8_t sim_layout=1;
+int menu_sim_validate(void);
+const ion_layout_t *ionlink_layout(void) { return ion_layout_find(sim_layout, 1); }
+uint8_t ionlink_comm_ok(void) { return 1; }
+uint8_t ionlink_settings_rejected(void) { return 0; }
+
+void menu_sim_page(uint8_t);
 uint8_t ionlink_state(void) { return IL_RUN; }
 uint8_t ionlink_ever_linked(void) { return 1; }
-uint8_t ionlink_family(void) { return 1; }
-uint16_t ionlink_fw_version(void) { return 0x0203; }
+uint8_t ionlink_family(void) { return sim_layout; }
+static uint16_t sim_version=0x0107;
+uint16_t ionlink_fw_version(void) { return sim_version; }
 uint8_t ionlink_source(void) { return 3; }
-uint16_t ionlink_caps(void) { return 0x0415; }
+uint16_t ionlink_caps(void) { return 0x0815; }
 static ion_telem_t sim_tel;
 volatile uint32_t g_ms;
 const ion_telem_t *ionlink_telem(void) { return &sim_tel; }
 void ionlink_profile_changed(void) {}
+int32_t ionlink_abs_owner_ma(void) { return 48000; }
+uint8_t ionlink_sync_wait(void) { return 0; }
 void ionlink_import(void) {}
-void ionlink_action(uint8_t a) { (void)a; }
+static unsigned last_action;
+unsigned menu_sim_progress(int);
+void ionlink_action(uint8_t a) { last_action=a; }
 
 static void defaults(void) {
     memset(&g_set, 0, sizeof g_set);
@@ -103,7 +115,14 @@ static void defaults(void) {
     const ion_layout_t *L = ion_layout_find(1, 1);
     for (uint8_t i = 0; i < L->count; i++) {
         const ion_desc_t *d = &L->items[i];
-        if (!strcmp(d->name, "PHASE CUR")) ion_desc_set(d, g_profile.data, 250);
+        if (!strcmp(d->name, "PHASE CUR")) ion_desc_set(d, g_profile.data, 370);
+        if (d->off==196) ion_desc_set(d,g_profile.data,30000);
+        if (d->off==160) ion_desc_set(d,g_profile.data,120);
+        if (d->off==164) ion_desc_set(d,g_profile.data,100);
+        if (d->off==168) ion_desc_set(d,g_profile.data,500);
+        if (d->off==172) ion_desc_set(d,g_profile.data,90);
+        if (!strcmp(d->name, "CURRENT KP")) ion_desc_set(d, g_profile.data, 107);
+        if (!strcmp(d->name, "CURRENT KI")) ion_desc_set(d, g_profile.data, 6);
         if (!strcmp(d->name, "BATT CUR")) ion_desc_set(d, g_profile.data, 180);
         if (!strcmp(d->name, "SPEED LIM")) ion_desc_set(d, g_profile.data, 25);
         if (!strcmp(d->name, "WHEEL")) ion_desc_set(d, g_profile.data, 2070);
@@ -155,6 +174,20 @@ static void screens(const char *lang) {
     ui_next_screen();
     menu_enter(); for (int i = 0; i < 2; i++) { ev[BTN_DOWN] = EV_CLICK; menu_handle(150); }
     { char n[48]; snprintf(n, sizeof n, "%s_6_menu", lang); save(n); }
+    sim_tel = (ion_telem_t){.volt_x100=3630, .phase_dA=214, .batt_dA=96, .throttle=62, .duty=48,
+                            .ctrl_temp=35, .status=ION_ST_MOTOR_ON};
+    menu_sim_page(0);
+    { char n[48]; snprintf(n, sizeof n, "%s_advanced", lang); save(n); }
+    menu_sim_page(1);
+    { char n[48]; snprintf(n, sizeof n, "%s_pi", lang); save(n); }
+    menu_sim_page(3);
+    { char n[48]; snprintf(n, sizeof n, "%s_fw", lang); save(n); }
+    sim_version=0x0105;
+    menu_sim_page(3);
+    { char n[48]; snprintf(n, sizeof n, "%s_fw15", lang); save(n); }
+    sim_version=0x0107;
+    menu_sim_page(2);
+    { char n[48]; snprintf(n, sizeof n, "%s_display", lang); save(n); }
     static const char *const st[] = {"7a_motor_confirm", "7b_motor_running", "7c_motor_done", "7d_motor_failed"};
     for (int k = 0; k < 4; k++) {
         menu_sim_detect(ION_ACT_MOTOR_DETECT, (uint8_t)k);
@@ -180,5 +213,37 @@ int main(void) {
     }
     g_set.lang = 0; screens("cz");
     g_set.lang = 1; screens("en");
+    for(sim_version=0x0104;sim_version<=0x0107;sim_version++) for(sim_layout=1;sim_layout<=2;sim_layout++) for(g_set.lang=0;g_set.lang<=1;g_set.lang++) {
+        int rc=menu_sim_validate();
+        if(rc){printf("FAIL menu %d layout %d\n",rc,sim_layout);return 7;}
+    }
+    puts("PASS menu groups, both languages and controller layouts");
+    sim_layout=1; g_set.lang=1;
+    sim_tel.status=ION_ST_BUSY;
+    sim_tel.progress=52;
+    if(menu_sim_progress(1)!=52) return 1;
+    unsigned before=clears;
+    sim_tel.progress=51;
+    if(menu_sim_progress(0)!=52) return 2;
+    sim_tel.progress=58;
+    if(menu_sim_progress(0)!=58 || clears!=before) return 5;
+    ev[BTN_DOWN]=EV_CLICK;
+    menu_sim_progress(0);
+    if(last_action!=ION_ACT_MOTOR_STOP) return 3;
+    sim_tel.status=0;
+    sim_tel.progress=ION_PROG_FAILED;
+    if(menu_sim_progress(0)!=ION_PROG_FAILED) return 4;
+    before=clears;
+    sim_tel.status=ION_ST_BUSY;
+    sim_tel.progress=40;
+    if(menu_sim_progress(0)!=ION_PROG_FAILED || clears!=before) return 6;
+    sim_tel.status=0;
+    sim_tel.progress=ION_PROG_FAILED;
+    sim_tel.errors=ION_ER_LEARN_STOP;
+    if(menu_sim_progress(1)!=0xED) return 8;
+    sim_tel.errors|=ION_ER_OVERCURRENT;
+    if(menu_sim_progress(1)!=0xEC) return 9;
+    puts("PASS cancelled learning, overcurrent has priority");
+    puts("PASS progress 52 -> 51, DOWN stop and failure");
     return 0;
 }

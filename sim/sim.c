@@ -22,7 +22,7 @@ static uint32_t now_ms;
 typedef struct { uint8_t b[8192]; uint32_t t[8192]; unsigned head, tail; uint32_t free_at; } line_t;
 static line_t to_ctrl, to_disp;
 static double p_drop, p_flip, p_garbage;
-static int line_cut;
+static int line_cut, parked, refuse_range;
 static unsigned long bytes_total, bytes_dropped, bytes_flipped, bytes_garbage;
 
 static double rnd(void) { return (double)rand() / ((double)RAND_MAX + 1.0); }
@@ -65,7 +65,7 @@ static const uint16_t CAPS = ION_CAP_LIVE_APPLY | ION_CAP_HANDOFF | ION_CAP_HALL
 
 static uint8_t c_active[BLK], c_staging[BLK], c_flash[BLK];
 static uint8_t c_handoff[BLK]; static int c_handoff_valid;
-const ionc_info_t ionc_info = { FAMILY, 0, 0x0203, LAYOUT, 1, BLK, CAPS, c_active, c_staging };
+const ionc_info_t ionc_info = { FAMILY, 0, 0x0107, LAYOUT, 1, BLK, CAPS, c_active, c_staging };
 
 static int c_reboot_pending, c_reboots, c_link_lost_calls, c_reject_all, c_source;
 static uint8_t c_last_ctrl[ION_TQ_LEN];
@@ -110,7 +110,7 @@ static void ctrl_boot(void) {                        /* what the firmware does a
 }
 
 /* port hooks */
-static int short_read, hello_count;
+static int short_read, hello_count, clamp_once;
 void ionc_port_send(const uint8_t *f, uint8_t n) {
     uint8_t buf[ION_MAX_FRAME];
     if (f[2] == (ION_CMD_HELLO | ION_RESP)) hello_count++;
@@ -127,19 +127,23 @@ void ionc_port_control(const uint8_t *req) { memcpy(c_last_ctrl, req, ION_TQ_LEN
 void ionc_port_telemetry(uint8_t *r) {
     memset(r, 0, ION_TR_LEN);
     c_telem_count++;
-    ion_put16(r + ION_TR_SPEED, (uint16_t)(2500 + (c_telem_count % 1000)));       /* 25.00 .. 34.99 km/h */
+    ion_put16(r + ION_TR_SPEED, parked ? 0 : (uint16_t)(2500 + (c_telem_count % 1000)));       /* 25.00 .. 34.99 km/h */
     ion_put16(r + ION_TR_VOLTAGE, (uint16_t)(5062 - (c_telem_count % 50)));
     ion_put16(r + ION_TR_BATT_CURRENT, (uint16_t)(int16_t)(123 - (int)(c_telem_count % 300)));  /* also negative */
     ion_put16(r + ION_TR_PHASE_CURRENT, 250);
     r[ION_TR_MOTOR_TEMP] = 41; r[ION_TR_CTRL_TEMP] = 35; r[ION_TR_CADENCE] = 72; r[ION_TR_THROTTLE] = 255;
     ion_put16(r + ION_TR_TORQUE, 0xFFFF);
     r[ION_TR_ASSIST_USED] = c_last_ctrl[ION_TQ_ASSIST];
-    ion_put16(r + ION_TR_STATUS, ION_ST_LINKED | ION_ST_MOTOR_ON);
+    ion_put16(r + ION_TR_STATUS, ION_ST_LINKED | (parked ? 0 : ION_ST_MOTOR_ON));
     ion_put16(r + ION_TR_ERRORS, (uint16_t)((c_telem_count % 200 == 0) ? ION_ER_MOTOR_TEMP : 0));
     memcpy(c_sent_tel[c_telem_count % 64], r, ION_TR_LEN);
 }
 uint8_t ionc_port_apply(uint8_t mode) {
+    if (refuse_range) return ION_E_RANGE;
     if (c_reject_all || !blk_valid(c_staging)) return ION_E_INVALID;
+#ifndef SIM_KT
+    if (clamp_once) { ion_put32(c_staging+196,15000); blk_seal(c_staging); clamp_once=0; }
+#endif
     if ((mode & ION_APPLY_LIVE) && !(CAPS & ION_CAP_LIVE_APPLY)) return ION_E_UNSUPPORTED;
     if ((mode & ION_APPLY_PERSIST) && !(CAPS & ION_CAP_PERSIST)) return ION_E_UNSUPPORTED;
     if (mode & ION_APPLY_PERSIST) memcpy(c_flash, c_staging, BLK);
@@ -401,6 +405,86 @@ int main(void) {
       run(100);
       CHECK(!ionc_linked(), "controller refuses AUTH with a wrong proof"); }
 
+#ifndef SIM_KT
+    memset(d_profile_flash, 0, sizeof d_profile_flash);
+    reset_world();
+    run(2000);
+    set_field("PHASE CUR", 600);
+    set_field("CURRENT KP", 107);
+    set_field("CURRENT KI", 6);
+    set_field("FW ERPM", 70000);
+    ionlink_profile_changed();
+    run(4000);
+    CHECK(ion_get32(c_active+12)==973 && ion_get32(c_active+188)==107 &&
+          ion_get32(c_active+192)==6 && ion_get32(c_active+196)==30000 && blk_valid(c_active),
+          "37 A ceiling, PI 107/6, FW eRPM range and reboot");
+    const ion_layout_t *layout=ionlink_layout();
+    CHECK(ion_desc_get(&layout->items[0],c_active)==370, "973 counts displays as 37.0 A");
+    int boots=c_reboots;
+    ion_put32(c_active+188,106);
+    blk_seal(c_active);
+    ionlink_import(); run(2000);
+    CHECK(ion_get32(g_profile.data+188)==106 && c_reboots==boots, "READ fetches fresh controller settings");
+    set_field("SPEED LIM", 31); ionlink_profile_changed(); run(2000);
+    CHECK(ion_get32(c_active+60)==31 && ion_get32(c_active+188)==106 && !ionlink_settings_rejected(),
+          "edit after read preserves measured settings even with stale staging");
+    c_active[188] ^= 1;
+    ionlink_import(); run(1800);
+    CHECK(ionlink_settings_rejected() && ion_get32(g_profile.data+188)==106 && ionlink_comm_ok(),
+          "invalid block CRC preserves last good profile and telemetry");
+    c_active[188] ^= 1;
+    ionlink_import(); run(2000);
+    CHECK(!ionlink_settings_rejected(), "valid re-read clears rejection");
+    set_field("FW CUR",120); set_field("FW BATT",100);
+    ionlink_profile_changed(); run(5000);
+    CHECK(ion_get32(c_active+160)==315 && ion_get32(c_active+164)==10000 && !ionlink_settings_rejected(),
+          "explicit enable from zero, 12 A Id, 10 A battery");
+    set_field("FW CUR",0); ionlink_profile_changed(); run(5000);
+    CHECK(!ion_get32(c_active+160),"disable weakening");
+    set_field("FW CUR",60); set_field("FW BATT",45); ionlink_profile_changed();run(5000);
+    CHECK(ion_get32(c_active+160)==158 && ion_get32(c_active+164)==4500,"explicit re-enable");
+    boots=c_reboots;
+    ion_put32(g_profile.data+196,32709);ionlink_profile_changed();run(5000);
+    CHECK(boots==c_reboots && ionlink_settings_rejected() && !memcmp(g_profile.data,c_active,BLK),
+          "unsupported legacy value rejected without reboot, display follows active value");
+    clamp_once=1;set_field("FW ERPM",22000);ionlink_profile_changed();run(8000);
+    CHECK(c_reboots==boots+1 && ionlink_settings_rejected() && ion_get32(g_profile.data+196)==15000,
+          "unexpected controller clamp read back after a single reboot");
+    ion_put32(g_profile.data+12,1053); ion_put32(g_profile.data+160,100);
+    ionlink_profile_changed();
+    reset_world(); run(3000);
+    CHECK(ion_get32(g_profile.data+12)==394 && !ion_get32(g_profile.data+160) && !c_reboots,
+          "legacy 40 A / FW profile cannot override lower controller settings");
+#endif
+    memset(d_profile_flash,0,sizeof d_profile_flash);
+    reset_world(); line_cut=1; run(5000);
+    CHECK(ionlink_sync_wait() && !ionlink_comm_ok(),"slow startup: UI waiting, link still invalid");
+    run(1600);
+    CHECK(!ionlink_sync_wait() && !ionlink_comm_ok(),"startup timeout survives HELLO retries");
+    parked=1; line_cut=0; run(3000);
+    CHECK(!ionlink_sync_wait() && ionlink_comm_ok(),"connected after delay");
+    ionlink_import(); run(100);
+    CHECK(ionlink_sync_wait(),"READ shows sync until telemetry returns");
+    run(1700);
+    CHECK(ionlink_comm_ok() && !ionlink_sync_wait(),"READ completed");
+#ifndef SIM_KT
+    set_field("PHASE TRIP",1100);
+    CHECK(ion_abs_get_ma(g_profile.data)==110000,"trip field mA does not truncate at 65535");
+    refuse_range=1; ionlink_profile_changed(); run(3500);
+    CHECK(ionlink_settings_rejected() && !memcmp(g_profile.data,c_active,BLK),"RANGE restores controller block");
+    refuse_range=0;
+    set_field("PHASE TRIP",400); ionlink_profile_changed(); run(900);
+    CHECK(ionlink_sync_wait() && !ionlink_comm_ok(),"expected reboot does not show E30");
+    run(3000);
+    CHECK(!ionlink_sync_wait() && ionlink_comm_ok() && ion_abs_get_ma(c_active)==40000,"trip synchronized after reboot");
+#endif
+    ionlink_import(); line_cut=1; run(1200);
+    CHECK(!ionlink_comm_ok() && ionlink_sync_wait(),"failed parked READ does not fake live telemetry");
+    run(3000);
+    CHECK(!ionlink_comm_ok() && !ionlink_sync_wait(),"failed READ has a bounded warning delay");
+    parked=0; reset_world(); run(3000);
+    ionlink_import(); line_cut=1; run(900);
+    CHECK(!ionlink_comm_ok() && !ionlink_sync_wait(),"moving READ cannot hide a cable cut");
     printf("\n%s: %d check(s) failed\n", fails ? "FAILED" : "ALL PASSED", fails);
     return fails ? 1 : 0;
 }

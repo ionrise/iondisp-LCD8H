@@ -43,6 +43,8 @@ void ionlink_control(uint8_t assist, uint8_t level, uint8_t levels, uint8_t flag
 void ionlink_stats(uint32_t *ok, uint32_t *miss);  /* answers received / missed */
 
 uint8_t  ionlink_state(void);                    /* IL_* */
+uint8_t ionlink_sync_wait(void); /* UI only, never a link or enable signal */
+int32_t ionlink_abs_owner_ma(void);
 uint8_t  ionlink_comm_ok(void);                  /* telemetry is flowing */
 uint8_t  ionlink_ever_linked(void);
 const ion_telem_t *ionlink_telem(void);

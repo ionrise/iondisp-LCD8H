@@ -79,6 +79,7 @@ static const struct { uint16_t bit; uint8_t code; const char *text; } err_map[] 
     {ION_ER_BRAKE, 0x25, "BRAKE"},              {ION_ER_MOTOR_TEMP, 0x26, "MOTOR HOT"},
     {ION_ER_CTRL_TEMP, 0x27, "CTRL HOT"},       {ION_ER_UNDERVOLTAGE, 0x28, "LOW VOLTAGE"},
     {ION_ER_OVERVOLTAGE, 0x29, "HIGH VOLTAGE"}, {ION_ER_STALL, 0x31, "MOTOR STALL"},
+    {ION_ER_LEARN_STOP, 0x35, "LEARN STOP"},
     {ION_ER_TORQUE, 0x32, "TORQUE SENS"},       {ION_ER_SPEED_SENSOR, 0x33, "SPEED SENS"},
     {ION_ER_SETTINGS, 0x34, "SETTINGS"},        {ION_ER_COMM, 0x30, "NO COMMS"},
 };
@@ -105,16 +106,16 @@ static void arc_scales(void) {
     uint32_t mv = d.vbat_mv ? d.vbat_mv : (uint32_t)g_set.cells * 3700u;
     const ion_desc_t *bi = role_item(ROLE_BATT_CURRENT), *ri = role_item(ROLE_REGEN_CURRENT);
     int32_t ia = bi ? ion_desc_get(bi, g_profile.data) : 0, ir = ri ? ion_desc_get(ri, g_profile.data) : 0;
-    if (bi && bi->dec) ia /= 10;
-    if (ri && ri->dec) ir /= 10;
-    int32_t pf = ia > 0 ? (int32_t)(ia * mv / 1000u) : power_seen;
-    int32_t rf = ir > 0 ? (int32_t)(ir * mv / 1000u) : regen_seen;
+    if (bi && !bi->dec) ia *= 10;
+    if (ri && !ri->dec) ir *= 10;
+    int32_t pf = ia > 0 ? (int32_t)(ia * mv / 10000u) : power_seen;
+    int32_t rf = ir > 0 ? (int32_t)(ir * mv / 10000u) : regen_seen;
     d.power_full_w = (uint16_t)(pf > 30000 ? 30000 : pf < 100 ? 100 : pf);
     const ion_desc_t *pi = role_item(ROLE_PHASE_CURRENT);
     int32_t ip = pi ? ion_desc_get(pi, g_profile.data) : 0;
-    if (pi && pi->dec) ip /= 10;
-    d.batt_full_dA = (int16_t)(ia > 0 && ia < 3000 ? ia * 10 : 0);
-    d.phase_full_dA = (int16_t)(ip > 0 && ip < 3000 ? ip * 10 : 0);
+    if (pi && !pi->dec) ip *= 10;
+    d.batt_full_dA = (int16_t)(ia > 0 && ia < 3000 ? ia : 0);
+    d.phase_full_dA = (int16_t)(ip > 0 && ip < 3000 ? ip : 0);
     d.regen_full_w = (uint16_t)(rf > 30000 ? 30000 : rf < 100 ? 100 : rf);
 }
 
@@ -149,7 +150,7 @@ static void update_ride(uint32_t dt_ms) {
         const ion_telem_t *t = ionlink_telem();
         int ok = ionlink_comm_ok();
         d.speed_x10 = (ok && t->speed_x100 != 0xFFFF) ? (uint16_t)(t->speed_x100 / 10u) : 0;
-        int32_t p = ok ? (int32_t)t->volt_x100 * t->batt_dA / 1000 : 0;
+        int32_t p = ok && t->batt_dA != INT16_MIN && t->volt_x100 != UINT16_MAX ? (int32_t)t->volt_x100 * t->batt_dA / 1000 : 0;
         d.power_w = (int16_t)(p > 32767 ? 32767 : p < -32767 ? -32767 : p);
         d.motor_temp_c = ok ? t->motor_temp : -128;
         d.ctrl_temp_c = ok ? t->ctrl_temp : -128;
@@ -161,14 +162,17 @@ static void update_ride(uint32_t dt_ms) {
         d.throttle = ok ? t->throttle : 255;
         d.duty = ok ? t->duty : 255;
         if (ok) rider_power(t->torque, t->cadence, dt_ms);
-        if (ok && t->volt_x100) d.vbat_mv = (uint32_t)t->volt_x100 * 10u;
+        if (ok && t->volt_x100 && t->volt_x100 != UINT16_MAX) d.vbat_mv = (uint32_t)t->volt_x100 * 10u;
         if (ok) comm_was_ok = 1;
-        if (!ok && (ionlink_ever_linked() || now - boot_ms > AUTO_FALLBACK_MS)) set_error(0x30, "NO COMMS");
-        else if (ionlink_settings_rejected()) set_error(0x34, "SETTINGS REJ");
+        if (!ok && !ionlink_sync_wait()) set_error(0x30, "NO COMMS");
+        else if (ok && !(t->errors & ION_ER_OVERCURRENT) && ionlink_family() == ION_FW_EBICS_LISHUI &&
+                 (t->errors & (ION_ER_THROTTLE | ION_ER_STALL)) == (ION_ER_THROTTLE | ION_ER_STALL))
+            set_error(0x22, "ADC / THR");
         else if (ok && t->errors) {
             for (unsigned i = 0; i < sizeof err_map / sizeof err_map[0]; i++)
                 if (t->errors & err_map[i].bit) { set_error(err_map[i].code, err_map[i].text); break; }
         } else if (ok && t->error_code) set_error(t->error_code, "CTRL ERROR");
+        else if (ionlink_settings_rejected()) set_error(0x34, "SETTINGS REJ");
     } else if (use_bf) {
         int ok = bafang_comm_ok(now);
         d.speed_x10 = ok ? (uint16_t)((uint32_t)g_bf.rpm * g_set.wheel_circ_mm * 6u / 10000u) : 0;
@@ -194,8 +198,8 @@ static void update_ride(uint32_t dt_ms) {
     /* no speed in the first second after the link came up (a KT controller reports 655 km/h right after power on),
      * no power below 11 W (a few W of noise when nothing runs) */
     static uint32_t link_ms;
-    if (!comm_was_ok) link_ms = 0;
-    else if (!link_ms) link_ms = now | 1u;
+    if (!comm_was_ok || (use_ion && !ionlink_comm_ok())) link_ms = 0;
+    else if (!link_ms) link_ms = now ? now : 1u;
     if (!link_ms || now - link_ms < 1000u || now - boot_ms < 1000u) d.speed_x10 = 0;
     if (d.power_w > -11 && d.power_w < 11) d.power_w = 0;
     if (d.rider_w > 0 && d.rider_w < 11) d.rider_w = 0;
@@ -417,7 +421,7 @@ int main(void) {
             update_ion_control();
             ionlink_poll(now);
             /* AUTO: no IONRISE controller answered -> KT protocol for this power cycle */
-            if (g_set.proto == PROTO_AUTO && !ionlink_ever_linked() && now - boot_ms > AUTO_FALLBACK_MS) {
+            if (g_set.proto == PROTO_AUTO && !ionlink_ever_linked() && !ionlink_sync_wait()) {
                 ionlink_stop();
                 use_ion = 0;
             }
