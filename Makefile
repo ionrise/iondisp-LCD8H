@@ -65,7 +65,10 @@ sim: | build
 sim-kt: | build
 	$(HOSTCC) $(SIM_FLAGS) -DSIM_KT $(SIM_SRC) -o build/sim_kt.exe
 	./build/sim_kt.exe
-.PHONY: sim sim-kt
+sim-19: | build
+	$(HOSTCC) $(SIM_FLAGS) -DSIM_V19 $(SIM_SRC) -o build/sim_19.exe
+	./build/sim_19.exe
+.PHONY: sim sim-kt sim-19
 # ---- screens rendered on the PC (real ui.c / menu.c / fonts) -> build/ui_*.png ----
 UISIM_SRC = sim/uisim.c src/ui.c src/menu.c src/font.c src/ring.c src/lang.c src/ride.c src/ion_desc.c
 uisim: | build

@@ -47,6 +47,13 @@ typedef struct {
 
 const ion_layout_t *ion_layout_find(uint8_t id, uint8_t ver);
 
+/* Lishui Hall limits by controller firmware, raw counts of 38 mA and mA. Older firmware keeps 37 A / 37.6 A. */
+#define ION_PHASE_RAW_OLD    973
+#define ION_PHASE_RAW_V19    1316
+#define ION_TRIP_MA_OLD      37582
+#define ION_TRIP_MA_V19      74974
+extern uint16_t ion_phase_raw_max;        /* of the connected controller */
+
 int32_t ion_desc_get(const ion_desc_t *d, const uint8_t *block);          /* shown units */
 void    ion_desc_set(const ion_desc_t *d, uint8_t *block, int32_t shown);
 void    ion_desc_format(const ion_desc_t *d, int32_t shown, char *out, int n); /* "25.0 A" */

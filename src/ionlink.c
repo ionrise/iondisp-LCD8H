@@ -52,6 +52,10 @@ static uint8_t c_family, c_layout, c_layout_ver, c_source;
 static uint16_t c_fwver, c_size, c_caps;
 static const ion_layout_t *c_L;
 
+uint8_t ionlink_high_current(void) {
+    return c_family == ION_FW_EBICS_LISHUI && c_fwver >= 0x0109 && (c_caps & ION_CAP_LEARN_STOP);
+}
+
 static uint8_t ctrl_blk[256];          /* controller's active block, as read */
 static uint16_t rw_off;                /* progress of READ / PUSH */
 static uint8_t apply_mode, pending_action, staging_dirty;
@@ -140,7 +144,7 @@ static void req_hello(void) {
     uint8_t p[10] = {ION_PROTO_MAJOR, ION_PROTO_MINOR, ION_DISPLAY_IONDISP_LCD8H, 0};
     nonce_d = il_random();
     ion_put32(p + 4, nonce_d);
-    ion_put16(p + 8, 0x0106);   /* iondisp firmware 1.6 */
+    ion_put16(p + 8, 0x0107);   /* iondisp firmware 1.7 */
     send(ION_CMD_HELLO, p, 10);
 }
 
@@ -225,12 +229,18 @@ static void start_push_or_run(uint32_t now) {
      * board whose stored profile has it off. Never replay that permission. */
     uint8_t mismatch = same_layout() && memcmp(ctrl_blk,g_profile.data,c_size);
     uint8_t refused = verify_apply && mismatch;
+    if (mismatch && ionlink_high_current() && !ion_abs_get_ma(g_profile.data) &&
+        !memcmp(ctrl_blk,g_profile.data,ION_ABS_OFF) &&
+        !memcmp(ctrl_blk+ION_ABS_OFF+4,g_profile.data+ION_ABS_OFF+4,ION_ABS_CRC_OFF-ION_ABS_OFF-4)) {
+        /* Only the unset trip differs: the controller filled in the limit it uses. Show it, no error. */
+        refused=0; import_req=1;
+    }
     verify_apply = 0;
     if (mismatch && c_family==ION_FW_EBICS_LISHUI && c_layout==ION_LAYOUT_EBICS_V1 &&
         c_size==256 && c_fwver>=0x0102 && !import_req) {
         const uint8_t *p=g_profile.data;
         uint32_t fw=ion_get32(p+160), rpm=ion_get32(p+196);
-        uint8_t incompatible=ion_get32(p+12)>973 || fw>315 ||
+        uint8_t incompatible=ion_get32(p+12)>ion_phase_raw_max || fw>315 ||
             (c_fwver<0x0105 && fw) || rpm>(c_fwver>=0x0105 ? 30000u : 10800u) ||
             (c_fwver>=0x0105 && ion_get32(p+164)>10000);
         if (incompatible) refused=1;
@@ -288,6 +298,7 @@ static void handle_resp(uint32_t now) {
         c_family = p[2]; c_fwver = ion_get16(p + 4); c_layout = p[6]; c_layout_ver = p[7];
         c_size = ion_get16(p + 8); c_source = p[10]; c_caps = ion_get16(p + 12);
         if (ion_get16(p + 14) != ion_proof(nonce_d, c_family) || !c_size || c_size > sizeof ctrl_blk) { link_restart(now); return; }
+        ion_phase_raw_max = ionlink_high_current() ? ION_PHASE_RAW_V19 : ION_PHASE_RAW_OLD;
         c_L = ion_layout_find(c_layout, c_layout_ver);
         if (c_L && c_L->size != c_size) { c_L = 0; link_restart(now); return; }
         uint8_t a[3];

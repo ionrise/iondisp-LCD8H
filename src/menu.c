@@ -195,6 +195,7 @@ static void contents(uint8_t id) {
     case DRIVE:
         if(l && ionlink_family()==ION_FW_EBICS_LISHUI && ionlink_fw_version()>=0x0102 &&
            (ionlink_caps() & ION_CAP_LEARN_STOP)) add(K_INFO,3);
+        if(l && ionlink_high_current()) add(K_INFO,5);
         break;
     case ASSIST:
         add(K_DISP,0);
@@ -273,12 +274,14 @@ static void info_text(uint8_t i, char *name, char *val) {
                       ionlink_family() == ION_FW_EBICS_KUNTENG ? "KT" : "?",
                       ionlink_fw_version() >> 8, ionlink_fw_version() & 0xFF);
         break;
-    case 3: {
+    case 3: case 5: {
+        /* Firmware caps of the phase current vector: 1.9 gives the full setting at low motor voltage only. */
         const ion_desc_t *d = role_desc(ROLE_PHASE_CURRENT);
-        strcpy(name, tr_name("DRIVE CAP"));
+        int32_t cap = i == 3 && ionlink_high_current() ? 500 : 300;
+        strcpy(name, tr_name(!ionlink_high_current() ? "DRIVE CAP" : i == 3 ? "START CAP" : "SPEED CAP"));
         if (!d) { strcpy(val, "--"); break; }
         int32_t req = ion_desc_get(d, g_profile.data);
-        ion_desc_format(d, req > 300 ? 300 : req, val, 24);
+        ion_desc_format(d, req > cap ? cap : req, val, 24);
         if (!g_set.lang) for (char *p=val; *p; p++) if (*p=='.') *p=',';
         break;
     }
@@ -498,13 +501,20 @@ static void change(int dir, uint8_t big) {
             int32_t phase=(int32_t)((ion_get32(b+12)*38u+99u)/100u);
             if(phase>min) min=phase;
             if(ionlink_family()==ION_FW_EBICS_LISHUI && (ionlink_caps() & ION_CAP_LEARN_STOP) &&
-               (owner<=0 || owner>37582)) owner=37582;
+               !ionlink_high_current() && (owner<=0 || owner>ION_TRIP_MA_OLD)) owner=ION_TRIP_MA_OLD;
+            if(ionlink_high_current()) {
+                /* Owner trip not seen yet: nothing above the active one, the controller would refuse it. */
+                if(owner<=0) owner=ion_abs_get_ma(g_profile.data);
+                if(owner<=0) owner=ION_TRIP_MA_OLD;
+                if(owner>ION_TRIP_MA_V19) owner=ION_TRIP_MA_V19;
+            }
             if(owner>0 && owner/100<max) max=owner/100;
             if(min>max) break;
-            if(dir<0 && current<=min) { ion_desc_set(d,b,0); ctrl_dirty=1; break; }
+            if(dir<0 && current<=min && !ionlink_high_current()) { ion_desc_set(d,b,0); ctrl_dirty=1; break; }
         }
         if(d->role==ROLE_PHASE_CURRENT && ionlink_layout()->layout_id==ION_LAYOUT_EBICS_V1) {
             int32_t trip=ion_abs_get_ma(b);
+            max=(ion_phase_raw_max*38+50)/100;
             if(trip>0 && trip/100<max) max=trip/100;
         }
         if(d->off==160) max=120;
@@ -517,6 +527,11 @@ static void change(int dir, uint8_t big) {
         }
         int64_t next = (int64_t)current + dir * d->step * mult;
         ion_desc_set(d, b, next < min ? min : next > max ? max : (int32_t)next);
+        if(d->role==ROLE_PHASE_CURRENT && ionlink_layout()->layout_id==ION_LAYOUT_EBICS_V1) {
+            /* Rounding to counts must not lift the phase current above the trip: the controller refuses that. */
+            uint32_t trip=(uint32_t)ion_abs_get_ma(b), raw=trip/38u;
+            if(trip && ion_get32(b+12)>raw) ion_put32(b+12,raw);
+        }
         ctrl_dirty = 1;
         break;
     }
@@ -784,7 +799,16 @@ int menu_sim_validate(void) {
     }
     return 0;
 }
-void menu_sim_page(uint8_t id) { enter_page(id==0 ? ADV : id==1 ? MOTOR : id==2 ? DISPLAY : id==3 ? WEAK : BASIC); }
+/* real editor: n steps on a field, returns the raw value of the draft */
+int32_t menu_sim_edit(uint8_t role, int dir, int n) {
+    enter_page(DRIVE);
+    for(int i=0;i<n_entries;i++) if(E[i].kind==K_ROLE && E[i].idx==role) sel=(uint8_t)i;
+    while(n-->0) change(dir,0);
+    const ion_desc_t *d=role_desc(role);
+    return (int32_t)ion_get32((ctrl_dirty?draft:g_profile.data)+d->off);
+}
+void menu_sim_drop(void) { ctrl_dirty=0; }
+void menu_sim_page(uint8_t id) { enter_page(id==0 ? ADV : id==1 ? MOTOR : id==2 ? DISPLAY : id==3 ? WEAK : id==4 ? DRIVE : BASIC); }
 #endif
 
 static void run_action(uint8_t a) {

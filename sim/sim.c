@@ -58,14 +58,24 @@ static const uint16_t CAPS = ION_CAP_PERSIST | ION_CAP_HANDOFF | ION_CAP_THROTTL
 #define LAYOUT ION_LAYOUT_KT_V1
 #else
 #define BLK 256
-static const uint16_t CAPS = ION_CAP_LIVE_APPLY | ION_CAP_HANDOFF | ION_CAP_HALL_DETECT | ION_CAP_THROTTLE;
+static const uint16_t CAPS = ION_CAP_LIVE_APPLY | ION_CAP_HANDOFF | ION_CAP_HALL_DETECT | ION_CAP_THROTTLE
+#ifdef SIM_V19
+    | ION_CAP_LEARN_STOP
+#endif
+    ;
 #define FAMILY ION_FW_EBICS_LISHUI
 #define LAYOUT ION_LAYOUT_EBICS_V1
 #endif
 
 static uint8_t c_active[BLK], c_staging[BLK], c_flash[BLK];
 static uint8_t c_handoff[BLK]; static int c_handoff_valid;
-const ionc_info_t ionc_info = { FAMILY, 0, 0x0107, LAYOUT, 1, BLK, CAPS, c_active, c_staging };
+#ifdef SIM_V19
+#define VERSION 0x0109
+static int32_t c_owner = 74974;
+#else
+#define VERSION 0x0107
+#endif
+const ionc_info_t ionc_info = { FAMILY, 0, VERSION, LAYOUT, 1, BLK, CAPS, c_active, c_staging };
 
 static int c_reboot_pending, c_reboots, c_link_lost_calls, c_reject_all, c_source;
 static uint8_t c_last_ctrl[ION_TQ_LEN];
@@ -141,6 +151,15 @@ void ionc_port_telemetry(uint8_t *r) {
 uint8_t ionc_port_apply(uint8_t mode) {
     if (refuse_range) return ION_E_RANGE;
     if (c_reject_all || !blk_valid(c_staging)) return ION_E_INVALID;
+#ifdef SIM_V19
+    {   /* limits of Lishui Hall 1.9: owner trip, board ceilings, effective trip written back */
+        int32_t ph = (int32_t)ion_get32(c_staging+12), t = ion_abs_get_ma(c_staging);
+        if (t && (t < 5000 || t > c_owner || t < ph*38)) return ION_E_RANGE;
+        if (ph > 1316) ion_put32(c_staging+12, 1316);
+        if (!t) ion_abs_put_ma(c_staging, c_owner);
+        blk_seal(c_staging);
+    }
+#endif
 #ifndef SIM_KT
     if (clamp_once) { ion_put32(c_staging+196,15000); blk_seal(c_staging); clamp_once=0; }
 #endif
@@ -405,10 +424,37 @@ int main(void) {
       run(100);
       CHECK(!ionc_linked(), "controller refuses AUTH with a wrong proof"); }
 
-#ifndef SIM_KT
+#ifdef SIM_V19
+    printf("\n[19] 50 A / 75 A controller\n");
+    memset(d_profile_flash, 0, sizeof d_profile_flash);
+    reset_world(); run(2000);
+    CHECK(ionlink_high_current(), "1.9 recognised");
+    set_field("PHASE TRIP", 749); set_field("PHASE CUR", 600); ionlink_profile_changed(); run(5000);
+    CHECK(ion_get32(c_active+12)==1316 && ion_abs_get_ma(c_active)==74900 && !ionlink_settings_rejected() &&
+          !memcmp(g_profile.data,c_active,BLK), "50 A / 74.9 A accepted, no false rejection");
+    CHECK(ion_desc_get(&ionlink_layout()->items[0],c_active)==500, "1316 counts displays as 50.0 A");
+    int b19=c_reboots;
+    ion_abs_put_ma(g_profile.data,0); ionlink_profile_changed(); run(8000);
+    CHECK(ion_abs_get_ma(g_profile.data)==74900 && !memcmp(g_profile.data,c_active,BLK) &&
+          !ionlink_settings_rejected() && c_reboots==b19, "unset trip shows the active limit, nothing pushed");
+    ion_abs_put_ma(g_profile.data,0); set_field("SPEED LIM",33); ionlink_profile_changed(); run(8000);
+    CHECK(ion_abs_get_ma(g_profile.data)==74974 && ion_get32(c_active+60)==33 && !memcmp(g_profile.data,c_active,BLK) &&
+          !ionlink_settings_rejected() && c_reboots==b19, "unset trip with another edit: filled in by the controller, no loop");
+    c_owner=37582; ion_abs_put_ma(c_flash,37582); blk_seal(c_flash); c_handoff_valid=0; ctrl_boot(); run(8000);
+    CHECK(ion_abs_get_ma(c_active)==37582 && !memcmp(g_profile.data,c_active,BLK) && ionlink_comm_ok(),
+          "owner trip lowered on the controller wins over the display profile");
+    c_owner=74974;
+    memset(d_profile_flash, 0, sizeof d_profile_flash);
+#endif
+#if !defined(SIM_KT) && !defined(SIM_V19)
     memset(d_profile_flash, 0, sizeof d_profile_flash);
     reset_world();
     run(2000);
+    ion_put32(g_profile.data+12,1316); ion_abs_put_ma(g_profile.data,74974); ionlink_profile_changed(); run(5000);
+    CHECK(ion_get32(c_active+12)==394 && !ion_abs_get_ma(c_active) && !memcmp(g_profile.data,c_active,BLK) &&
+          ionlink_settings_rejected(), "a 50 A profile never reaches an older controller");
+    memset(d_profile_flash, 0, sizeof d_profile_flash);
+    reset_world(); run(2000);
     set_field("PHASE CUR", 600);
     set_field("CURRENT KP", 107);
     set_field("CURRENT KI", 6);

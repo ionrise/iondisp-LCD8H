@@ -19,7 +19,7 @@
 
 static const ion_desc_t ebics_v1[] = {
     /* The Lishui derives the trip threshold and ramp step at boot. */
-    {"PHASE CUR", 12, DT_I32, 0, 38, 100, 1, "A", 5, 370, 5, B | R, ROLE_PHASE_CURRENT},
+    {"PHASE CUR", 12, DT_I32, 0, 38, 100, 1, "A", 5, 500, 5, B | R, ROLE_PHASE_CURRENT},
     NUM("CURRENT KP", 188, 0, 32767, 1, R),
     NUM("CURRENT KI", 192, 0, 32767, 1, R),
     {"FW ERPM", 196, DT_U32, 0, 1, 1, 0, "rpm", 0, 30000, 100, R, 0},
@@ -122,6 +122,8 @@ const ion_layout_t *ion_layout_find(uint8_t id, uint8_t ver) {
     return 0;
 }
 
+uint16_t ion_phase_raw_max = ION_PHASE_RAW_OLD;
+
 static int32_t raw_get(const ion_desc_t *d, const uint8_t *b) {
     const uint8_t *p = b + d->off;
     switch (d->type) {
@@ -176,7 +178,7 @@ void ion_desc_set(const ion_desc_t *d, uint8_t *block, int32_t shown) {
     int64_t num = (int64_t)shown * d->div;           /* round to nearest raw value */
     int64_t raw = (num >= 0 ? num + d->mul / 2 : num - d->mul / 2) / d->mul;
     /* 37.0 A is 973.68 counts. The 37 A controller rounds down. */
-    if (d->role == ROLE_PHASE_CURRENT && raw > 973) raw = 973;
+    if (d->role == ROLE_PHASE_CURRENT && d->mul == 38 && raw > ion_phase_raw_max) raw = ion_phase_raw_max;
     if (d->off==160 && raw>315) raw=315;
     if (raw > INT32_MAX) raw = INT32_MAX;
     if (raw < INT32_MIN) raw = INT32_MIN;

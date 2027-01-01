@@ -93,12 +93,15 @@ uint8_t ionlink_family(void) { return sim_layout; }
 static uint16_t sim_version=0x0107;
 uint16_t ionlink_fw_version(void) { return sim_version; }
 uint8_t ionlink_source(void) { return 3; }
-uint16_t ionlink_caps(void) { return 0x0815; }
+static uint16_t sim_caps=0x0815;
+uint16_t ionlink_caps(void) { return sim_caps; }
 static ion_telem_t sim_tel;
 volatile uint32_t g_ms;
 const ion_telem_t *ionlink_telem(void) { return &sim_tel; }
 void ionlink_profile_changed(void) {}
-int32_t ionlink_abs_owner_ma(void) { return 48000; }
+static int32_t sim_owner=48000;
+int32_t ionlink_abs_owner_ma(void) { return sim_owner; }
+uint8_t ionlink_high_current(void) { return sim_layout==1 && sim_version>=0x0109 && (ionlink_caps() & ION_CAP_LEARN_STOP); }
 uint8_t ionlink_sync_wait(void) { return 0; }
 void ionlink_import(void) {}
 static unsigned last_action;
@@ -185,6 +188,16 @@ static void screens(const char *lang) {
     sim_version=0x0105;
     menu_sim_page(3);
     { char n[48]; snprintf(n, sizeof n, "%s_fw15", lang); save(n); }
+    for(int v=0x0108;v<=0x0109;v++) {
+        sim_version=(uint16_t)v;
+        ion_phase_raw_max=ionlink_high_current()?ION_PHASE_RAW_V19:ION_PHASE_RAW_OLD;
+        int32_t p=ion_get32(g_profile.data+12), t=ion_abs_get_ma(g_profile.data);
+        ion_put32(g_profile.data+12,v==0x0109?1316:973); ion_abs_put_ma(g_profile.data,v==0x0109?74974:37582);
+        menu_sim_page(4);
+        { char n[48]; snprintf(n, sizeof n, "%s_drive%d", lang, v&15); save(n); }
+        ion_put32(g_profile.data+12,(uint32_t)p); ion_abs_put_ma(g_profile.data,t);
+    }
+    ion_phase_raw_max=ION_PHASE_RAW_OLD;
     sim_version=0x0107;
     menu_sim_page(2);
     { char n[48]; snprintf(n, sizeof n, "%s_display", lang); save(n); }
@@ -213,12 +226,42 @@ int main(void) {
     }
     g_set.lang = 0; screens("cz");
     g_set.lang = 1; screens("en");
-    for(sim_version=0x0104;sim_version<=0x0107;sim_version++) for(sim_layout=1;sim_layout<=2;sim_layout++) for(g_set.lang=0;g_set.lang<=1;g_set.lang++) {
+    for(sim_version=0x0104;sim_version<=0x0109;sim_version++) for(sim_layout=1;sim_layout<=2;sim_layout++) for(g_set.lang=0;g_set.lang<=1;g_set.lang++) {
         int rc=menu_sim_validate();
         if(rc){printf("FAIL menu %d layout %d\n",rc,sim_layout);return 7;}
     }
     puts("PASS menu groups, both languages and controller layouts");
     sim_layout=1; g_set.lang=1;
+    int32_t menu_sim_edit(uint8_t role,int dir,int n); void menu_sim_drop(void);
+   
+    for(int v19=0;v19<2;v19++) {
+        sim_version=v19?0x0109:0x0108;
+        ion_phase_raw_max=ionlink_high_current()?ION_PHASE_RAW_V19:ION_PHASE_RAW_OLD;
+        int32_t old_p=ion_get32(g_profile.data+12);
+        sim_owner=110000; ion_put32(g_profile.data+12,789); ion_abs_put_ma(g_profile.data,37582);
+        int32_t trip=menu_sim_edit(ROLE_ABS_CURRENT,1,400); menu_sim_drop();
+        if(trip!=(v19?74900:37500)) { printf("FAIL trip max %ld\n",(long)trip); return 10; }
+        ion_abs_put_ma(g_profile.data,v19?74974:37582);
+        int32_t ph=menu_sim_edit(ROLE_PHASE_CURRENT,1,400); menu_sim_drop();
+        if(ph!=(v19?1316:973)) { printf("FAIL phase max %ld\n",(long)ph); return 11; }
+        for(int32_t t=5000;t<=(v19?74974:37582);t+=487) {   /* never above the trip after rounding */
+            ion_abs_put_ma(g_profile.data,t);
+            ion_put32(g_profile.data+12,132);
+            ph=menu_sim_edit(ROLE_PHASE_CURRENT,1,400); menu_sim_drop();
+            if(ph*38>t) { printf("FAIL phase %ld above trip %ld\n",(long)ph,(long)t); return 12; }
+        }
+        sim_owner=37582; ion_put32(g_profile.data+12,789); ion_abs_put_ma(g_profile.data,30000);
+        if(menu_sim_edit(ROLE_ABS_CURRENT,1,400)!=37500) return 13;     /* owner ceiling of the controller */
+        menu_sim_drop();
+        trip=menu_sim_edit(ROLE_ABS_CURRENT,-1,400); menu_sim_drop();
+        if(trip!=(v19?30000:0)) { printf("FAIL trip min %ld\n",(long)trip); return 14; }   /* 1.9 has no unset trip */
+        sim_owner=0; ion_abs_put_ma(g_profile.data,60000);
+        if(menu_sim_edit(ROLE_ABS_CURRENT,1,400)!=(v19?60000:37500)) return 15;
+        menu_sim_drop();
+        ion_put32(g_profile.data+12,(uint32_t)old_p); ion_abs_put_ma(g_profile.data,37582);
+    }
+    ion_phase_raw_max=ION_PHASE_RAW_OLD; sim_version=0x0107;
+    puts("PASS editor limits: 1.8 37.0 / 37.5 A, 1.9 50.0 / 74.9 A, owner ceiling, phase below trip");
     sim_tel.status=ION_ST_BUSY;
     sim_tel.progress=52;
     if(menu_sim_progress(1)!=52) return 1;
