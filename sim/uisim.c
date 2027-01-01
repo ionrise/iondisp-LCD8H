@@ -233,7 +233,7 @@ int main(void) {
     puts("PASS menu groups, both languages and controller layouts");
     sim_layout=1; g_set.lang=1;
     int32_t menu_sim_edit(uint8_t role,int dir,int n); void menu_sim_drop(void);
-   
+
     for(int v19=0;v19<2;v19++) {
         sim_version=v19?0x0109:0x0108;
         ion_phase_raw_max=ionlink_high_current()?ION_PHASE_RAW_V19:ION_PHASE_RAW_OLD;

@@ -1,5 +1,31 @@
 # iondisp: open firmware for the Kunteng KT-LCD8H
 
+## 1.7 for Lishui Hall 1.8 and 1.9
+
+[Application update](firmware/1.7/lcd8h.bin) · [Full SWD image including loader](firmware/1.7/lcd8h_full.bin) · [SHA256](firmware/1.7/SHA256SUMS)
+
+Checked in the offline simulations only, not yet on a display. The phase current and trip ranges follow the controller:
+
+| Controller | Phase current | Phase trip | Limit shown |
+|---|---|---|---|
+| Lishui Hall 1.8 and older | up to 37.0 A | up to 37.58 A | drive current limit 30 A |
+| Lishui Hall 1.9 (in development) | up to 50.0 A | up to 74.97 A | separate limits at low and at high speed |
+
+The controller's own trip stays the ceiling. 1.9 always shows the trip in use instead of "Default".
+
+Flash over SWD with an ST-Link. The display needs its normal supply; run the command and hold POWER until it says DONE:
+
+```powershell
+pip install pyocd
+python tools/swd_flash.py 60 firmware/1.7/lcd8h_full.bin
+```
+
+Or over the display cable with a USB-UART adapter (controller unplugged, display on its own supply): `python tools/uart_flash.py COM5 firmware/1.7/lcd8h.bin`.
+Neither erases the settings, the controller profile or the odometer. Afterwards remove all power including the ST-Link
+and switch on again. Going back: the same commands with the files from `firmware/1.6-trip`.
+
+Build with **make -B all FW_VER=1.7**, test with **make sim sim-kt sim-19 uisim**.
+
 ## 1.6-trip for Lishui Hall 1.8
 
 [Application update](firmware/1.6-trip/lcd8h.bin) · [Full SWD image including loader](firmware/1.6-trip/lcd8h_full.bin) · [Matching Lishui branch](https://github.com/ionrise/EBiCS-ClaudesFork/tree/bench/dpwmmin-95)
